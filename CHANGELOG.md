@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.3.5 (Unreleased)
+
+### Changed
+
+- `tools/call` requests with an explicit `"arguments": null` now return a `-32602` error. Omitting `arguments` works as before.
+- `tools/list` requests with a cursor now return a `-32602` error instead of the full list. The server never issues cursors.
+
+### Dependencies
+
+- Updated rmcp to 3.16.0, tokio to 1.54.2, anyhow to 1.0.105, rand to 0.10.5 and chrono to 0.4.46.
+
 ## 2.3.4 (2026-12-12)
 
 ### Security
