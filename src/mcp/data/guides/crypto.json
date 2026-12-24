@@ -35,7 +35,7 @@
     "Find a pair: call get_crypto_metadata. It returns ticker, base currency, quote currency, name and description. Without tickers, it lists every pair.",
     "Current price: call get_crypto_quote with tickers. It returns price bars, by default 5-minute bars for the current day, and the close of the newest bar is the current price.",
     "Bid and ask: call get_crypto_top_of_book. It returns the best bid and ask across exchanges, and the last trade.",
-    "History: call get_crypto_prices with start_date, end_date and resample_freq. Use 1day for long periods.",
+    "History: call get_crypto_prices with start_date, end_date and resample_freq. Use 1day for long periods. Bars shorter than a day stop at 00:00 UTC on end_date, so give the day after the last day you want.",
     "Several pairs: pass up to 100 tickers in one call.",
     "Lending rates: read tiingo://guide/crypto-yield. Live prices: read tiingo://guide/market-data."
   ]

@@ -15,6 +15,7 @@
     "FX Interbank history starts on 2026-12-07. Tiingo fills earlier dates from the legacy feed.",
     "History starts on 2020-01-01. A range that ends before that date returns an error.",
     "Price history is cut off after about 6,900 bars and keeps the oldest ones. If the last bar is older than your end_date, use a longer interval or a shorter range.",
+    "When start_date is about two days ago, Tiingo can leave out the early hours of that first day. Start one day earlier for complete bars shorter than a day.",
     "get_forex_quotes leaves out unknown pairs without an error, so compare the result with your request.",
     "Inverse pairs are not calculated for you. If usdeur is missing, use eurusd and divide 1 by the rate.",
     "Currency markets close at the weekend. A missing minute bar means that the mid price did not change.",

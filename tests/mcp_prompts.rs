@@ -500,7 +500,7 @@ fn prompts_allow_for_late_and_limited_datasets() {
     assert_contains(
         &news,
         &[
-            "tickers=AAPL, start_date=2026-12-17, end_date=2026-12-24",
+            "tickers=AAPL, start_date=2026-12-17, sort_by=publishedDate and limit=50. Leave out end_date",
             "Check publishedDate and drop every article from before 2026-12-17",
             "Do not use the tags filter",
         ],

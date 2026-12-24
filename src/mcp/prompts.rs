@@ -715,7 +715,7 @@ fn news_briefing(arguments: &Arguments, today: NaiveDate) -> Result<String, Erro
     Ok(format!(
         "Write a news briefing about {subject} for the past {label}, from {start} to {today}, with Tiingo news.\n\n\
          Steps:\n\
-         1. Call get_news with {filter}start_date={start}, end_date={today}, sort_by=publishedDate and limit=50.\n\
+         1. Call get_news with {filter}start_date={start}, sort_by=publishedDate and limit=50. Leave out end_date, because Tiingo stops at the start of the end day and would drop the articles from today.\n\
          2. Check publishedDate and drop every article from before {start}. Tiingo keeps about three months of news and returns the oldest articles it has for older dates.\n\
          3. If all 50 articles are inside the range, call get_news again with the same values and offset=50, one time.\n\
          4. Do not use the tags filter to choose a topic, because Tiingo ignores it. Choose articles by title and description instead.\n\n\

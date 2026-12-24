@@ -28,7 +28,7 @@
     "get_news_bulk_files"
   ],
   "workflows": [
-    "News about companies: call get_news with tickers, start_date and end_date.",
+    "News about companies: call get_news with tickers and start_date. Tiingo stops at 00:00 UTC on end_date, so give the day after the last day you want, or leave it out for news up to now.",
     "Market news: call get_news without tickers. Choose articles by title and description.",
     "News from one publisher: pass source with the domain, such as reuters.com.",
     "More articles: raise limit, or repeat the call with offset increased by limit.",

@@ -405,7 +405,7 @@ pub struct CryptoPricesArgs {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub start_date: Option<chrono::NaiveDate>,
-    /// Last day to include, as YYYY-MM-DD. Days are in UTC. Default: today.
+    /// Day to stop at, as YYYY-MM-DD in UTC. It is included for 1day bars. Shorter bars stop at 00:00 on that day, so give the next day to include all of it. Default: now.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub end_date: Option<chrono::NaiveDate>,
@@ -445,7 +445,7 @@ pub struct NewsArgs {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub start_date: Option<chrono::NaiveDate>,
-    /// Latest publication day, as YYYY-MM-DD.
+    /// Day to stop at, as YYYY-MM-DD. Tiingo stops at 00:00 UTC on that day, so give the next day to include all of it. Default: now.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub end_date: Option<chrono::NaiveDate>,
