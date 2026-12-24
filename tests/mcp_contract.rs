@@ -302,6 +302,26 @@ fn approved_rest_metadata(name: &str) -> &'static [(&'static str, &'static str)]
     }
 }
 
+/// Exact optional boolean inputs approved for the REST parity release.
+/// Only the input schema describes them, so the frozen tool text does not change.
+fn approved_schema_only_input(name: &str) -> Option<(&'static str, &'static str)> {
+    match name {
+        "get_forex_quote" => Some((
+            "legacy",
+            "Price feed to read. `false`, or leaving it out, uses FX Interbank, the consolidated feed. `true` uses the older legacy feed, which covers fewer pairs. A compliance-tier account must send `true`, or Tiingo returns an entitlement error.",
+        )),
+        "get_forex_prices" => Some((
+            "legacy",
+            "Price feed to read. `false`, or leaving it out, uses FX Interbank, the consolidated feed. Its history starts on 2026-12-07, and Tiingo fills earlier dates from the legacy feed. `true` uses only the legacy feed, which covers fewer pairs. A compliance-tier account must send `true`, or Tiingo returns an entitlement error.",
+        )),
+        "get_crypto_quote" | "get_crypto_prices" => Some((
+            "include_raw_exchange_data",
+            "Send `true` to add `exchangeData`, the same data for each exchange. Omit it to get only the combined data.",
+        )),
+        _ => None,
+    }
+}
+
 /// Normalize only approved optional inputs and exact discovery metadata before comparing the frozen oracle.
 fn legacy_tools(tools: Vec<Value>, baseline: &Value) -> Vec<Value> {
     let legacy_names = baseline["tools"]
@@ -377,6 +397,15 @@ fn legacy_tools(tools: Vec<Value>, baseline: &Value) -> Vec<Value> {
                 Value::String(legacy_description),
             );
         }
+        if let Some((field, description)) = approved_schema_only_input(&name) {
+            remove_exact(
+                tool["inputSchema"]["properties"][field]
+                    .as_object_mut()
+                    .unwrap(),
+                "description",
+                Value::String(description.to_owned()),
+            );
+        }
         let extensions: &[(&str, &str)] = match tool["name"].as_str().unwrap() {
             "get_stock_prices" => &[("columns", "array"), ("sort", "string")],
             "get_intraday_prices" => &[
@@ -387,8 +416,16 @@ fn legacy_tools(tools: Vec<Value>, baseline: &Value) -> Vec<Value> {
             "get_daily_fundamentals" => &[("columns", "array"), ("sort", "string")],
             "get_company_meta" | "get_dividend_yield" => &[("columns", "array")],
             "get_financial_statements" => &[("as_reported", "boolean"), ("sort", "string")],
-            "get_crypto_quote" => &[("exchanges", "array"), ("resample_freq", "string")],
-            "get_crypto_prices" => &[("exchanges", "array")],
+            "get_forex_quote" | "get_forex_prices" => &[("legacy", "boolean")],
+            "get_crypto_quote" => &[
+                ("exchanges", "array"),
+                ("resample_freq", "string"),
+                ("include_raw_exchange_data", "boolean"),
+            ],
+            "get_crypto_prices" => &[
+                ("exchanges", "array"),
+                ("include_raw_exchange_data", "boolean"),
+            ],
             _ => &[],
         };
         for (name, kind) in extensions {
@@ -472,7 +509,7 @@ fn expected_resource_body(uri: &str, mut body: Value) -> Value {
                 object,
                 "tool_count",
                 Value::Number(17.into()),
-                Value::Number(38.into()),
+                Value::Number(43.into()),
             );
             remove_exact(
                 object,
@@ -1211,7 +1248,7 @@ async fn child_process_contract() -> anyhow::Result<()> {
     let baseline: Value = serde_json::from_str(V1_CONTRACT)?;
     let client = ().serve(TokioChildProcess::new(child_command())?).await?;
 
-    assert_eq!(client.list_all_tools().await?.len(), 38);
+    assert_eq!(client.list_all_tools().await?.len(), 43);
     assert_eq!(client.list_all_resources().await?.len(), 3);
     assert_eq!(client.list_all_resource_templates().await?.len(), 1);
     assert_eq!(client.list_all_prompts().await?.len(), 5);

@@ -93,7 +93,7 @@
     "https://www.tiingo.com/documentation/websockets/equity-realtime-stock-data"
   ],
   "server_name": "Tiingo MCP Server",
-  "tool_count": 38,
+  "tool_count": 43,
   "upstream_market_data": {
     "description": "Finite start, poll, update, and stop lifecycle over upstream Tiingo WebSockets; MCP transport remains stdio.",
     "services": {

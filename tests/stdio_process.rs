@@ -215,7 +215,7 @@ async fn initialize_discover_and_cancel() -> anyhow::Result<Duration> {
     assert!(discovery.capabilities.resources.is_some());
     assert!(discovery.capabilities.prompts.is_some());
     let tools = client.list_tools(None).await?.tools;
-    assert_eq!(tools.len(), 38);
+    assert_eq!(tools.len(), 43);
     assert!(tools.iter().any(|tool| tool.name == "get_ticker_metadata"));
     assert!(
         tools
