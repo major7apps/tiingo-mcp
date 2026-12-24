@@ -21,11 +21,11 @@ Following [OpenAI Harness Engineering](https://openai.com/index/harness-engineer
 
 ## Operating rules
 
-- Keep the implementation Rust-only. Do not reintroduce Python packaging, virtual environments, or `uvx` compatibility.
+- Keep the implementation Rust-only. Do not reintroduce Python source, a Python build, or virtual environments. The PyPI wheels only repackage the release binaries, so that `uvx tiingo-mcp` runs this server.
 - Keep stdout protocol-only. Send diagnostics to stderr and never log credentials or authorization headers.
 - Make surgical changes and preserve unrelated user work. Inspect `git status` before editing.
 - Do not run ignored, quota-consuming live tests without explicit authorization.
-- Do not publish crates, create or push tags, create releases, or upload MCPB bundles without explicit authorization.
+- Do not publish crates or PyPI wheels, create or push tags, create releases, or upload MCPB bundles without explicit authorization.
 
 ## Commands
 
