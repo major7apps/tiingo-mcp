@@ -122,7 +122,7 @@
   ],
   "server_name": "Tiingo MCP Server",
   "upstream_market_data": {
-    "description": "Four tools start, poll, update and stop live subscriptions. Each poll returns the events that arrived since the last one.",
+    "description": "Four tools start, poll, update and stop live subscriptions. Each poll returns the events after the sequence number that you pass as after_sequence, so pass the sequence of the last event you processed.",
     "guide": "tiingo://guide/market-data",
     "services": [
       "boats",

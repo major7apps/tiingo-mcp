@@ -13,7 +13,7 @@
     "statement": "The consolidated, IEX and crypto feeds are part of every Tiingo plan. boats needs a paid add-on. iex levels 0 and 5 need a market data agreement with IEX. A subscription that ends with state failed and terminalError entitlement means that the user's plan does not include that feed."
   },
   "common_pitfalls": [
-    "An empty poll means that no price changed. It is not an error.",
+    "An empty poll means that no new events arrived. It is not an error. Check state, because no events arrive while it is reconnecting.",
     "Tiingo accepts unknown symbols without an error and never sends data for them. Check a symbol that stays silent while its market is open.",
     "A subscription ends 30 minutes after it starts, or after 5 minutes without a poll or an update. Its state is then expired.",
     "data_gap means that events arrived faster than you read them, so some may be missing. Start a new subscription, follow fewer symbols, or poll more often.",

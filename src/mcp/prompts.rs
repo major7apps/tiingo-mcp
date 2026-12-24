@@ -365,13 +365,15 @@ fn symbols(
         if !values.contains(&item) {
             values.push(item);
         }
+        if values.len() > *limits.end() {
+            break;
+        }
     }
     if !limits.contains(&values.len()) {
         return Err(invalid(format!(
-            "{name} must list {} to {} different symbols separated by commas, but it lists {}",
+            "{name} must list {} to {} different symbols separated by commas",
             limits.start(),
-            limits.end(),
-            values.len()
+            limits.end()
         )));
     }
     Ok(values)
@@ -663,7 +665,7 @@ fn monitor_live_prices(arguments: &Arguments, _today: NaiveDate) -> Result<Strin
          Steps:\n\
          1. Start: call start_market_data_subscription with service={service}, symbols={list} and threshold_level={level}. {hours} Keep the returned id.\n\
          2. Poll: call poll_market_data_subscription with subscription_id set to that id, after_sequence=0 and max_wait_ms=5000. After each poll, set after_sequence to the sequence of the last event you received. If no events came back, keep the same value.\n\
-         3. Report: after each poll, give the latest price of each symbol, its change since the first price you saw, and the event time. Skip symbols without new events. An empty poll means that nothing changed, not that something failed.\n\
+         3. Report: after each poll, give the latest price of each symbol, its change since the first price you saw, and the event time. Skip symbols without new events. An empty poll means that no new events arrived, not that something failed. Check state, because no events arrive while it is reconnecting.\n\
          4. Update: if the user adds or removes symbols, call update_market_data_subscription with add_symbols or remove_symbols and continue polling with the same id.\n\
          5. Stop: call stop_market_data_subscription with the id when the user asks, or after 10 polls unless the user asked for more. Always stop the subscription before you finish, because it uses bandwidth and one of 8 slots.\n\n\
          If a poll returns a final state, do not poll that id again:\n\

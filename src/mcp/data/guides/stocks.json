@@ -55,7 +55,7 @@
     "Minute or hour bars: call get_equity_intraday_prices with a date range and resample_freq such as 5min or 1hour. Set after_hours=true to include premarket, evening and overnight bars.",
     "Listing details: call get_stock_metadata for the name, exchange, description, and first and last price date of one ticker.",
     "A list of tickers: call get_supported_tickers with exchange, asset_type, price_currency or ticker_prefix. It reads a public file and needs no API key.",
-    "Local price cache: load each ticker once with get_stock_prices, then call get_bulk_eod_prices once a day. Reload the full history of a ticker when splitFactor is not 1 or divCash is above 0.",
+    "Local price cache: load each ticker once with get_stock_prices, then call get_bulk_eod_prices once a day. Raise offset until you have all totalRows, because each call returns one page. Reload the full history of every ticker in historyRefreshTickers.",
     "Overnight quotes from the Blue Ocean venue: use get_boats_snapshot and get_boats_prices, from 8:00 PM to 3:59 AM ET, Sunday through Thursday. The consolidated feed also covers these hours, without an add-on.",
     "Live prices: read tiingo://guide/market-data."
   ]

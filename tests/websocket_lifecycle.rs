@@ -6211,7 +6211,10 @@ async fn stop_during_an_update_keeps_the_events_that_already_arrived() {
             .send(Message::Ping(Vec::new().into()))
             .await
             .expect("send ping");
-        while !matches!(socket.next().await, Some(Ok(Message::Pong(_)))) {}
+        let answer = tokio::time::timeout(Duration::from_secs(4), socket.next())
+            .await
+            .expect("client answers before the update times out");
+        assert!(matches!(answer, Some(Ok(Message::Pong(_)))), "{answer:?}");
         delivered.send(()).expect("report delivery");
         drain_until_close(socket).await;
     });

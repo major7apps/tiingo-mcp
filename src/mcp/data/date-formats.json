@@ -11,7 +11,7 @@
     "note": "Dividends and splits filter by ex-date. Dividend yield filters by the date of the reading."
   },
   "date_format": "YYYY-MM-DD",
-  "date_ranges": "start_date and end_date are both included. Without dates, some tools return only the latest value and others return the full history, so always pass a range.",
+  "date_ranges": "start_date and end_date are both included, with two exceptions. get_news, and get_crypto_prices with bars shorter than a day, stop at 00:00 UTC on end_date, so give the next day to include all of it. Without dates, some tools return only the latest value and others return the full history, so always pass a range.",
   "history_limits": {
     "consolidated_and_iex_bars": "At most 10,000 bars in one request.",
     "crypto": "About 5,000 bars in one request. A longer range keeps the oldest bars.",

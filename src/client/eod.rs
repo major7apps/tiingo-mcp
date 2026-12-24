@@ -142,6 +142,12 @@ impl TiingoClient {
                 BULK_EOD_COLUMNS.join(", ")
             )));
         }
+        let columns = columns.map(|columns| {
+            BULK_EOD_COLUMNS
+                .into_iter()
+                .filter(|column| columns.iter().any(|selected| selected == column))
+                .collect::<Vec<_>>()
+        });
         if limit == Some(0) {
             return Err(TiingoError::Validation("limit must be at least 1".into()));
         }
@@ -190,8 +196,8 @@ impl TiingoClient {
                 let mut price = serde_json::to_value(price).map_err(|_| TiingoError::Decode {
                     capability: "bulk EOD prices",
                 })?;
-                if let (Some(columns), Some(fields)) = (columns, price.as_object_mut()) {
-                    fields.retain(|field, _| columns.contains(field));
+                if let (Some(columns), Some(fields)) = (&columns, price.as_object_mut()) {
+                    fields.retain(|field, _| columns.contains(&field.as_str()));
                 }
                 prices.push(price);
             }

@@ -2919,13 +2919,15 @@ async fn live_mcp_eod_data_is_consistent_accurate_and_timely() -> anyhow::Result
 /// Clients built on the TypeScript SDK close the connection when a message passes 10 MiB.
 #[tokio::test]
 async fn large_results_stay_below_the_message_size_that_clients_accept() {
-    const CLIENT_LIMIT: usize = 10 * 1024 * 1024;
+    const RESULT_LIMIT: usize = 9 * 1024 * 1024;
     let upstream = MockServer::start().await;
     // Quotes take three times as much space in a result with both copies, because the text escapes them again.
     for (ticker, value) in [
         ("small", "x".repeat(1_000_000)),
         ("escaped", "\"".repeat(2_359_000)),
         ("large", "x".repeat(6_000_000)),
+        ("limit", "x".repeat(RESULT_LIMIT - 1100)),
+        ("over", "x".repeat(RESULT_LIMIT - 200)),
         ("huge", "x".repeat(11_000_000)),
     ] {
         Mock::given(method("GET"))
@@ -2940,7 +2942,7 @@ async fn large_results_stay_below_the_message_size_that_clients_accept() {
     }
     let connection = Connection::new(test_client(&upstream, "test-key")).await;
     let mut results = std::collections::BTreeMap::new();
-    for ticker in ["small", "escaped", "large", "huge"] {
+    for ticker in ["small", "escaped", "large", "limit", "over", "huge"] {
         let result = connection
             .client
             .call_tool(
@@ -2949,14 +2951,14 @@ async fn large_results_stay_below_the_message_size_that_clients_accept() {
             )
             .await
             .unwrap();
-        assert!(serde_json::to_vec(&result).unwrap().len() < CLIENT_LIMIT);
+        assert!(serde_json::to_vec(&result).unwrap().len() < RESULT_LIMIT);
         results.insert(ticker, result);
     }
     let text = |name: &str| results[name].content[0].as_text().unwrap().text.clone();
 
     assert!(serde_json::from_str::<serde_json::Value>(&text("small")).is_ok());
 
-    for name in ["escaped", "large"] {
+    for name in ["escaped", "large", "limit"] {
         assert_eq!(results[name].is_error, Some(false));
         assert!(text(name).contains("structuredContent"));
     }
@@ -2968,8 +2970,10 @@ async fn large_results_stay_below_the_message_size_that_clients_accept() {
         6_000_000
     );
 
-    assert_eq!(results["huge"].is_error, Some(true));
-    assert!(text("huge").contains("response_too_large"));
+    for name in ["over", "huge"] {
+        assert_eq!(results[name].is_error, Some(true));
+        assert!(text(name).contains("response_too_large"));
+    }
     assert!(text("huge").contains("columns"));
     connection.close().await;
 }

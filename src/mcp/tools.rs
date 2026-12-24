@@ -738,14 +738,16 @@ fn json_bytes(value: &impl serde::Serialize) -> usize {
 /// Return the data as JSON text and as structured content.
 /// A result too large for both keeps only the structured copy, and one too large for that is an error.
 fn success_result(value: serde_json::Value) -> CallToolResult {
+    // Leave room for the fields around the data and for the notice below.
+    const LIMIT: usize = MAX_TOOL_RESULT_BYTES - 1024;
     let mut text = serde_json::to_string_pretty(&value).expect("JSON value serializes");
     // Smaller texts can't reach the limit, even when every character is escaped and the data is repeated.
-    if text.len() > MAX_TOOL_RESULT_BYTES / 3 {
+    if text.len() > LIMIT / 3 {
         let bytes = json_bytes(&value);
-        if bytes > MAX_TOOL_RESULT_BYTES {
+        if bytes > LIMIT {
             return error_result(TiingoError::ResultTooLarge { bytes });
         }
-        if bytes + json_bytes(&text) > MAX_TOOL_RESULT_BYTES {
+        if bytes + json_bytes(&text) > LIMIT {
             text = format!(
                 "The result is {:.1} MB, so it is only in structuredContent. Ask for less data to get it as text too.",
                 bytes as f64 / 1_000_000.0
