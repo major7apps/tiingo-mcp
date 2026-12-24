@@ -12,7 +12,7 @@ use rmcp::{
 };
 use tiingo_mcp::{
     client::TiingoClient,
-    config::{Config, RetryPolicy},
+    config::{Config, MAX_RESPONSE_BYTES, RetryPolicy},
     mcp::{TiingoServer, tools::IntradayPricesArgs},
     websocket::{
         protocol::Service,
@@ -68,7 +68,7 @@ fn test_client(server: &MockServer, api_key: &str) -> TiingoClient {
         base_url: Url::parse(&server.uri()).unwrap(),
         request_timeout: Duration::from_secs(1),
         retry: RetryPolicy::test(),
-        max_response_bytes: 8 * 1024 * 1024,
+        max_response_bytes: MAX_RESPONSE_BYTES,
     })
     .unwrap()
 }
@@ -2434,7 +2434,7 @@ async fn bulk_eod_prices_preserves_json_text_and_structured_data() {
         .into_iter()
         .find(|tool| tool.name == "get_bulk_eod_prices")
         .expect("bulk EOD prices must be discoverable");
-    assert!(tool.input_schema["required"].is_null());
+    assert!(tool.input_schema.get("required").is_none());
     assert_eq!(tool.input_schema["additionalProperties"], false);
     let result = connection
         .client
