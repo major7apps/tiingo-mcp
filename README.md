@@ -318,7 +318,7 @@ Snapshot `tickers` accepts an array of 1–100 symbols. For consolidated equity 
 
 Search also accepts `isin` instead of `query`, for example `US0378331005`. Give exactly one of the two, and don't combine `isin` with the other search options, because Tiingo doesn't document what they do together. Forex quotes and prices accept `legacy`. If you leave it out, Tiingo uses FX Interbank, its consolidated feed, and `legacy=true` selects the older feed. Crypto quotes and prices accept `include_raw_exchange_data=true`, which adds the data of each exchange. The IEX snapshot accepts `columns`. Set it when you ask for every ticker, because the full record of every ticker is too large for one result.
 
-Intraday intervals accept positive whole-number minutes or hours, such as `45min` and `4hour`. IEX history uses those units only. Consolidated equity, BOATS and forex retain the existing `1day` input; Crypto and Crypto Yield also accept day multiples such as `2day`. EOD intervals remain `daily`, `weekly`, `monthly`, and `annually`.
+Intraday intervals accept positive whole-number minutes or hours, such as `45min` and `4hour`. IEX history uses those units only. Consolidated equity and BOATS use them too, and forex also accepts `1day`; Crypto and Crypto Yield also accept day multiples such as `2day`. EOD intervals remain `daily`, `weekly`, `monthly`, and `annually`.
 
 IEX history accepts `after_hours` and `force_fill`; BOATS history also accepts `force_fill`. Tiingo’s BOATS `after_hours` flag does not extend its 8pm–3:59am ET history window. See [the full request contract](API_SURFACE.md#approved-rest-controls) for query names, validation and exclusions.
 

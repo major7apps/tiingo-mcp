@@ -15,7 +15,7 @@
     "distributionFrequency is a code: w weekly, bm bi-monthly, m monthly, tm tri-monthly, q quarterly, sa semi-annual, a annual, ir irregular, f final, u unknown, c cancelled.",
     "Announced future dividends and splits can change. splitStatus c means that a split was cancelled.",
     "Payment, record and declaration dates can be null, and they generally go back only to about 2020.",
-    "Without ex_date, the tools for all tickers return a large result. Pass ex_date.",
+    "Without ex_date, the tools for all tickers return the events of today. Pass ex_date for another day.",
     "An empty list for a stock can mean that it pays no dividend."
   ],
   "description": "Dividends, dividend yield and stock splits for stocks, ETFs and mutual funds.",

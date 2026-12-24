@@ -43,7 +43,7 @@ impl IntradayResample {
         self.validate()?;
         if self.as_str().ends_with("day") && self.as_str() != "1day" {
             return Err(TiingoError::Validation(
-                "this market endpoint accepts min or hour intervals; legacy 1day remains supported"
+                "use an interval in min or hour, such as 5min or 1hour; of the day intervals, only 1day for forex works here"
                     .into(),
             ));
         }

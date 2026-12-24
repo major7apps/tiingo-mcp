@@ -32,7 +32,7 @@ Omitted optional controls are not sent upstream, preserving existing defaults an
 | Forex quotes and history | `legacy` | `legacy`; omitted or false selects FX Interbank, and true selects the legacy feed |
 | Intraday history and crypto quotes | `resample_freq` | Canonical positive integer minutes/hours, e.g. `45min` or `4hour`; crypto and Crypto Yield also accept day multiples, e.g. `2day` |
 
-IEX history accepts minute/hour units only. Consolidated equity, BOATS and forex also retain the previously accepted `1day`, but reject other day multiples because their current official tables document minute/hour units. Crypto and Crypto Yield accept day multiples. The positive integer must fit a 32-bit unsigned value; zero, negative, fractional, padded, uppercase-unit and leading-zero intervals are rejected locally. EOD history retains `daily`, `weekly`, `monthly`, and `annually`.
+IEX history accepts minute/hour units only. Forex also accepts `1day`. The official tables for consolidated equity and BOATS document minute/hour units, and Tiingo rejects `1day` for consolidated equity with HTTP 400 (checked live on 2026-12-24). The server still forwards `1day` for both, and rejects other day multiples locally. Crypto and Crypto Yield accept day multiples. The positive integer must fit a 32-bit unsigned value; zero, negative, fractional, padded, uppercase-unit and leading-zero intervals are rejected locally. EOD history retains `daily`, `weekly`, `monthly`, and `annually`.
 
 The exact approved changes to legacy descriptors are:
 

@@ -43,10 +43,10 @@ Live prices (iex, consolidated, crypto, forex, boats): start_market_data_subscri
 Rules:
 - Dates are YYYY-MM-DD. Always pass a date range or symbols, because several tools return the full history or the whole market without them.
 - Symbols look like AAPL, BRK-A, btcusd, eurusd.
-- HTTP 403 (kind entitlement) means the user's Tiingo plan lacks that dataset. Say so and do not retry. If every call fails, use check_tiingo_connection.
+- HTTP 403 (kind entitlement) means the user's Tiingo plan lacks that dataset. Say so and do not retry. Fundamentals can fail with HTTP 400 instead when the add-on is missing. If every call fails, use check_tiingo_connection.
 - An empty list means no matching data. Some datasets run weeks behind, so give the date of each figure.
 
-Guides: tiingo://guide/{name} for stocks, market-data, forex, crypto, crypto-yield, funds, fundamentals, corporate-actions, news and search. tiingo://capabilities lists datasets and access.";
+Guides: read tiingo://guide/stocks, or the same address ending in market-data, forex, crypto, crypto-yield, funds, fundamentals, corporate-actions, news and search. tiingo://capabilities lists datasets and access.";
 
 pub(crate) fn compatibility_descriptor_meta() -> MetaObject {
     MetaObject(

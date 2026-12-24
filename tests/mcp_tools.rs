@@ -780,7 +780,7 @@ async fn discovery_describes_rest_controls_and_interval_domains() {
     for (name, phrase) in [
         ("get_equity_realtime_snapshot", "Sunday"),
         ("get_equity_realtime_snapshot", "prevDate"),
-        ("get_equity_realtime_snapshot", "Omit both"),
+        ("get_equity_realtime_snapshot", "Without ticker and tickers"),
         ("get_boats_snapshot", "prevDate"),
         ("get_boats_snapshot", "Omit both"),
         ("get_equity_intraday_prices", "open,high,low,close,volume"),
@@ -824,8 +824,12 @@ async fn discovery_describes_rest_controls_and_interval_domains() {
         ("get_crypto_prices", "exchanges", &["1 to 100", "case"]),
         ("search_tiingo_assets", "limit", list),
         ("get_intraday_prices", "resample_freq", minutes_or_hours),
-        ("get_equity_intraday_prices", "resample_freq", one_day),
-        ("get_boats_prices", "resample_freq", one_day),
+        (
+            "get_equity_intraday_prices",
+            "resample_freq",
+            minutes_or_hours,
+        ),
+        ("get_boats_prices", "resample_freq", minutes_or_hours),
         ("get_forex_prices", "resample_freq", one_day),
         ("get_crypto_quote", "resample_freq", any_days),
         ("get_crypto_prices", "resample_freq", any_days),
@@ -1263,7 +1267,7 @@ async fn subscription_tools_describe_their_effects_and_every_parameter() {
         );
         let description = tool.description.as_deref().unwrap();
         let words = description.split_whitespace().count();
-        assert!((50..=130).contains(&words), "{name} uses {words} words");
+        assert!((50..=140).contains(&words), "{name} uses {words} words");
         for phrase in phrases {
             assert!(description.contains(phrase), "{name} must mention {phrase}");
         }

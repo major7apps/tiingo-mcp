@@ -105,7 +105,7 @@ pub struct SupportedTickersArgs {
 pub struct RealtimePriceArgs {
     /// US stock or ETF symbol, for example AAPL. Write share classes with a hyphen, for example BRK-B.
     pub ticker: String,
-    /// Asks Tiingo to include prices from before and after regular trading hours. Default: Tiingo's own setting.
+    /// Sent to Tiingo as afterHours. Tiingo's documentation does not describe it for this record, so normally leave it out. Default: not sent.
     #[serde(default)]
     pub after_hours: Option<bool>,
 }
@@ -173,7 +173,7 @@ pub struct EquityIntradayPricesArgs {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub end_date: Option<chrono::NaiveDate>,
-    /// Bar length as a whole number followed by min or hour, for example 1min, 45min or 4hour. 1day is also accepted, but no other day intervals. Default: 5min.
+    /// Bar length as a whole number followed by min or hour, for example 1min, 45min or 4hour. Day intervals are not supported. Default: 5min.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub resample_freq: Option<IntradayResample>,
@@ -212,7 +212,7 @@ pub struct BoatsPricesArgs {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub end_date: Option<chrono::NaiveDate>,
-    /// Bar length as a whole number followed by min or hour, for example 1min, 45min or 4hour. 1day is also accepted, but no other day intervals. Default: 5min.
+    /// Bar length as a whole number followed by min or hour, for example 1min, 45min or 4hour. Day intervals are not supported. Default: 5min.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub resample_freq: Option<IntradayResample>,
@@ -301,11 +301,11 @@ pub struct CryptoYieldTicksArgs {
 pub struct CryptoYieldMetricsArgs {
     /// One pool code from get_crypto_yield_pools, for example aavev2_usdc.
     pub pool_code: String,
-    /// First day to include, as YYYY-MM-DD. Pass it together with end_date.
+    /// First day to include, as YYYY-MM-DD. Always pass it.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub start_date: Option<chrono::NaiveDate>,
-    /// Last day to include, as YYYY-MM-DD. Pass it together with start_date.
+    /// Last day to include, as YYYY-MM-DD. Default: the newest reading.
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub end_date: Option<chrono::NaiveDate>,
@@ -424,7 +424,7 @@ pub struct CryptoPricesArgs {
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CryptoMetadataArgs {
-    /// Crypto pairs separated by commas, for example btcusd,ethusd. Default: every pair.
+    /// Up to 100 crypto pairs separated by commas, for example btcusd,ethusd. Default: every pair.
     #[serde(default)]
     pub tickers: Option<String>,
 }
@@ -859,10 +859,13 @@ impl TiingoServer {
 
     #[rmcp::tool(
         title = "Latest daily prices for all symbols",
-        description = "Get the latest end-of-day prices of every symbol that Tiingo covers, about 63,000 rows, in pages of 10,000 rows. \
-                       The result has three parts. prices holds one page with the raw and adjusted values of each symbol. totalRows is the number of rows before paging. historyRefreshTickers lists all symbols that just had a dividend or split, so their stored history must be downloaded again. \
-                       Use it to refresh a local price store once a day, or to scan the whole market with a few columns. For chosen symbols use get_stock_prices, and for current prices use get_equity_realtime_snapshot. \
-                       Every page downloads the whole file from Tiingo again, so ask for few large pages.",
+        description = "Get the newest end-of-day prices of all symbols at once, in pages of 10,000 rows unless limit is set. \
+                       The result has three parts. prices holds one page with the raw and adjusted values of each symbol. totalRows is the number of rows before paging. historyRefreshTickers lists every symbol that just had a dividend or split, so its stored history must be downloaded again. \
+                       Use it to refresh a local price store once a day, or to scan the whole market with a few columns. \
+                       For chosen symbols use get_stock_prices, and for current prices use get_equity_realtime_snapshot. \
+                       The complete list has about 63,000 rows. \
+                       After the US close it can hold only the symbols whose new prices have arrived, sometimes fewer than 7,000, so check totalRows and the date of each row. \
+                       Every page downloads the whole file again, so ask for few large pages.",
         output_schema = structured_output_schema()
     )]
     async fn get_bulk_eod_prices(
@@ -882,10 +885,11 @@ impl TiingoServer {
 
     #[rmcp::tool(
         title = "Listing details for all symbols",
-        description = "Get listing details for all symbols in one call, limited to the columns you choose, such as permaTicker, OpenFIGI, exchange, asset type, active status, and first and last price dates. \
-                       Use it only to build a local symbol table with permanent identifiers. \
+        description = "Get the permanent identifiers (permaTicker and OpenFIGI) and listing details of every symbol in one call, limited to the columns you choose. \
+                       Use it only to build a local symbol table that stays correct when a ticker changes. \
                        Tiingo turns this dataset on for some accounts only, and other accounts get a not_found error even when the request is correct. \
-                       After that error, don't retry. Use get_supported_tickers for the public symbol list, search_tiingo_assets to find one symbol and its permaTicker, or get_stock_metadata for the details of one symbol.",
+                       After that error, do not retry. \
+                       Use get_supported_tickers for the public symbol list, search_tiingo_assets to find one symbol and its permaTicker, or get_stock_metadata for the details of one symbol.",
         output_schema = structured_output_schema()
     )]
     async fn get_ticker_metadata(
@@ -898,15 +902,15 @@ impl TiingoServer {
     /// Expose filtered pages of Tiingo's public ticker list over MCP.
     #[rmcp::tool(
         title = "Supported symbol list",
-        description = "List the stocks, ETFs and mutual funds that Tiingo covers, with exchange, \
-            asset type, price currency, and first and last price dates. Use it to browse or count \
-            a whole exchange or asset type. To find one asset by name use search_tiingo_assets, \
-            and for details about a known ticker use get_stock_metadata. The result has \
-            tickers and totalMatches, the number of matching rows before paging. Filters are \
-            combined. Without filters it lists about 110,000 rows, 100 at a time. A date that \
-            Tiingo leaves empty is null. The list is a public Tiingo file, so the API key is not \
-            needed and is not sent. Every call downloads the whole file again, about 0.8 MB, so \
-            ask for one large page instead of many small ones.",
+        description = "List the stocks, ETFs and mutual funds in Tiingo's public ticker file, with exchange, asset type, price currency, and first and last price dates. \
+                       Use it to browse or count a whole exchange or asset type. \
+                       To find one asset by name use search_tiingo_assets, and for details about a known ticker use get_stock_metadata. \
+                       The result has tickers and totalMatches, the number of matching rows before paging. \
+                       Filters are combined. \
+                       Without filters it lists about 110,000 rows, 100 at a time. \
+                       Symbols that no longer trade are included and have an old endDate, and a ticker that was used twice has two rows. \
+                       The API key is not needed and is not sent. \
+                       Every call downloads the whole file again, about 0.8 MB, so ask for one large page instead of many small ones.",
         output_schema = structured_output_schema()
     )]
     async fn get_supported_tickers(
@@ -951,8 +955,10 @@ impl TiingoServer {
     #[rmcp::tool(
         title = "IEX intraday bars",
         description = "Get open, high, low and close bars in minutes or hours for one US stock or ETF, from the IEX exchange only. \
-                       Use it when IEX data is specifically wanted. For most intraday charts use get_equity_intraday_prices, which combines several trading venues and has overnight bars, and for daily or longer bars use get_stock_prices. \
+                       Use it when IEX data is specifically wanted. \
+                       For most intraday charts use get_equity_intraday_prices, which combines several trading venues and has overnight bars, and for daily or longer bars use get_stock_prices. \
                        With no dates the latest session is returned. \
+                       Bar times are in UTC. \
                        Bars aren't adjusted for splits or dividends, and volume counts IEX trades only. \
                        One call returns at most 10,000 bars and keeps the newest, so request long ranges in parts. \
                        An unknown symbol returns a not_found error.",
@@ -1004,11 +1010,12 @@ impl TiingoServer {
     /// Expose consolidated snapshots with mutually exclusive single and batch ticker filters over MCP.
     #[rmcp::tool(
         title = "Current stock prices",
-        description = "Get the current price of one, several or all US stocks and ETFs, combined from several trading venues. This is the default tool for a current stock price. \
-                       Prices update from Sunday 8 PM to Friday 8 PM ET, including overnight. Each row has the reference price (tngoLast), prevClose, prevDate, day open, high, low and volume. Fields that start with lq estimate the bid, ask and spread, and are not quotes you can trade on. \
-                       For bars use get_equity_intraday_prices, for IEX records use get_iex_market_snapshot, and for tradable overnight quotes use get_boats_snapshot. \
-                       At 8 PM ET prevClose changes to that day's official close. Until it is available, prevClose holds the last trade before 8 PM and prevDate is null. \
-                       Omit both ticker and tickers only for the whole market, about 18,000 rows and 5 MB. \
+        description = "Get the current price of one, several or all US stocks and ETFs, combined from several trading venues. \
+                       This is the default tool for a current stock price, and it also covers the night, from Sunday 8 PM to Friday 8 PM ET. \
+                       Each row has the reference price (tngoLast), previous close, day open, high, low and volume. \
+                       Fields that start with lq estimate the bid, ask and spread, and are not quotes you can trade on. \
+                       For bars use get_equity_intraday_prices, for IEX records use get_iex_market_snapshot, and for tradable overnight quotes use get_boats_snapshot. prevClose changes to the new close at 8 PM ET, and a null prevDate means that it is still a temporary value. \
+                       Without ticker and tickers the whole market is returned, about 18,000 rows and 5 MB. \
                        Unknown symbols are left out of the result.",
         output_schema = structured_output_schema()
     )]
@@ -1029,10 +1036,13 @@ impl TiingoServer {
     /// Expose consolidated equity history and documented interval controls over MCP.
     #[rmcp::tool(
         title = "Intraday stock bars",
-        description = "Get open, high, low and close bars in minutes or hours for one US stock or ETF, combined from several trading venues. This is the default tool for intraday charts. \
+        description = "Get open, high, low and close bars in minutes or hours for one US stock or ETF, combined from several trading venues. \
+                       This is the default tool for intraday charts. \
                        For daily or adjusted history use get_stock_prices, for IEX bars only use get_intraday_prices, and for bars from the BOATS overnight venue use get_boats_prices. \
                        With no dates the latest session is returned. \
-                       Bars aren't adjusted for splits or dividends. To include volume, set columns to open,high,low,close,volume. \
+                       Bar times are in UTC. \
+                       Bars aren't adjusted for splits or dividends. \
+                       To include volume, set columns to open,high,low,close,volume. \
                        Minute history starts around 2017, and overnight bars start in July 2026. \
                        One call returns at most 10,000 bars and keeps the newest, so request long ranges in parts. \
                        An unknown symbol returns a not_found error.",
@@ -1108,6 +1118,7 @@ impl TiingoServer {
     #[rmcp::tool(
         title = "Fund details and expense ratio",
         description = "Get the name, description, share class and current net expense ratio of one mutual fund or ETF, together with the same details for its other share classes. \
+                       The ratio is a decimal, so 0.0014 means 0.14 percent. \
                        Use it to see what a fund costs today and to compare its share classes. \
                        For past expense ratios and the full list of fees use get_fund_fee_metrics, and for fund prices use get_stock_prices. \
                        Tiingo offers fund fee data to enterprise and institutional accounts, and other accounts get an entitlement error.",
@@ -1124,7 +1135,10 @@ impl TiingoServer {
         title = "Fund fee history",
         description = "Get the fee history of one mutual fund or ETF, with one row for each prospectus date. \
                        Each row has the net and gross expense ratio, management and 12b-1 fees, sales loads, redemption and account fees, fee waivers and portfolio turnover. \
-                       Use it to see how fees changed or what an expense ratio is made of. For only the current net expense ratio and the other share classes use get_fund_metadata. \
+                       Ratios are decimals, so 0.0014 means 0.14 percent. \
+                       There is no date filter, and every prospectus date is returned. \
+                       Use it to see how fees changed or what an expense ratio is made of. \
+                       For only the current net expense ratio and the other share classes use get_fund_metadata. \
                        Tiingo offers fund fee data to enterprise and institutional accounts, and other accounts get an entitlement error.",
         output_schema = structured_output_schema()
     )]
@@ -1222,9 +1236,11 @@ impl TiingoServer {
     #[rmcp::tool(
         title = "Latest crypto lending rates",
         description = "Get the most recent borrow rate, supply rate, and total borrowed, supplied and available amounts for crypto lending pools. \
-                       Use it to compare current lending rates across pools or platforms. For how a pool's rates changed over time use get_crypto_yield_metrics. \
-                       Rates are decimals, so multiply by 100 for a percentage. Amounts are in the pool's own currency, which get_crypto_yield_pools lists. \
-                       Check the date in each row, because Tiingo's readings can be days old. \
+                       Use it to compare current lending rates across pools or platforms. \
+                       For how a pool's rates changed over time use get_crypto_yield_metrics. \
+                       Rates are decimals, so multiply by 100 for a percentage. \
+                       Amounts are in the pool's own currency, which get_crypto_yield_pools lists. \
+                       Check the date in each row, because Tiingo's readings can be weeks old. \
                        Omit both filters to get every pool, about 30 rows.",
         output_schema = structured_output_schema()
     )]
@@ -1243,8 +1259,11 @@ impl TiingoServer {
     #[rmcp::tool(
         title = "Crypto lending rate history",
         description = "Get the past borrow rates, supply rates and liquidity of one crypto lending pool as open, high, low and close values for each interval. \
-                       Use it to see how a pool changed over time. For the latest rates of many pools use get_crypto_yield_ticks, and to find pool codes use get_crypto_yield_pools. \
-                       Pass both start_date and end_date, because a call without dates or a range without readings returns an empty list. \
+                       Use it to see how a pool changed over time. \
+                       For the latest rates of many pools use get_crypto_yield_ticks, and to find pool codes use get_crypto_yield_pools. \
+                       Always pass start_date, because a call without dates or a range without readings returns an empty list. \
+                       Tiingo's readings can run weeks behind, so take the date of the newest reading from get_crypto_yield_ticks and end the range there. \
+                       One row takes about 1.4 KB, so set resample_freq to 1day for ranges longer than a few days. \
                        Rates are decimals, so multiply by 100 for a percentage.",
         output_schema = structured_output_schema()
     )]
@@ -1355,9 +1374,11 @@ impl TiingoServer {
     /// Expose filtered current crypto prices and documented optional controls over MCP.
     #[rmcp::tool(
         title = "Current crypto prices",
-        description = "Get today's price bars for 1 to 100 crypto pairs. The close of the last bar is the latest price. \
+        description = "Get the current price of 1 to 100 crypto pairs, as today's price bars. \
+                       The close of the last bar is the latest price. \
+                       Always pass tickers, because Tiingo rejects a request without them. \
                        Prices are averaged across exchanges and weighted by volume, and each bar also has volume and trade count. \
-                       Use it for current crypto prices. For past dates use get_crypto_prices, and to find pair symbols use get_crypto_metadata. For the bid and ask use get_crypto_top_of_book. \
+                       For past dates use get_crypto_prices, for the bid and ask use get_crypto_top_of_book, and to find pair symbols use get_crypto_metadata. \
                        The day starts at midnight UTC and bars are 5 minutes long unless resample_freq is set, so set 1day for one row per pair. \
                        Unknown pairs are left out of the result.",
         output_schema = structured_output_schema()
@@ -1482,13 +1503,13 @@ impl TiingoServer {
     /// Expose the bulk news file list, without its credential-bearing links, over MCP.
     #[rmcp::tool(
         title = "News archive files",
-        description = "List the files in Tiingo's bulk news archive, with ID, file name, batch \
-            type (base or incremental), date range and file sizes in bytes. The start date is \
-            included in a file and the end date is not. Use it to plan a full news import. To \
-            read or filter single articles use get_news. This tool does not download files. It \
-            leaves out Tiingo's download links, because they contain your API key. To fetch a \
-            file, request https://api.tiingo.com/tiingo/news/bulk_download/<id> yourself with \
-            your own key. An account without access to the archive gets an entitlement error.",
+        description = "List the files in Tiingo's bulk news archive, with ID, file name, batch type (base or incremental), date range and file sizes in bytes. \
+                       Use it to plan a full news import. \
+                       To read or filter single articles use get_news. \
+                       Tiingo opens the archive to institutional customers only, and other accounts get an entitlement error. \
+                       The start date is included in a file and the end date is not. \
+                       This tool does not download files, and it leaves out Tiingo's download links because they contain your API key. \
+                       To fetch a file, request https://api.tiingo.com/tiingo/news/bulk_download/<id> with your own key.",
         output_schema = structured_output_schema()
     )]
     async fn get_news_bulk_files(
@@ -1517,10 +1538,14 @@ impl TiingoServer {
     #[rmcp::tool(
         title = "Financial statements",
         description = "Get the quarterly and annual income statement, balance sheet, cash flow statement and key ratios of one company. \
-                       Each period has a year, a quarter and a list of dataCode and value pairs. Quarter 0 is the full year, and get_fundamentals_definitions explains the codes. \
+                       Each period has a year, a quarter and a list of dataCode and value pairs. \
+                       Quarter 0 is the full year, and get_fundamentals_definitions explains the codes. \
                        For market value, P/E and other figures that change with the share price use get_daily_fundamentals, and for sector and industry use get_company_meta. \
-                       Pass start_date, because without dates the full history is returned, which can be more than 600 KB. Periods are newest first unless sort is set. \
-                       Fundamentals are a paid add-on. Without it only the Dow 30 companies are available, for evaluation. ETFs and funds are not covered.",
+                       Pass start_date, because without dates the full history is returned, which can be more than 600 KB. \
+                       Periods are newest first unless sort is set. \
+                       Fundamentals are a paid add-on. \
+                       Without it only three years of data for the Dow 30 companies are available, for evaluation, and a request for another company can fail with an HTTP 400 error. \
+                       ETFs and funds are not covered.",
         output_schema = structured_output_schema()
     )]
     async fn get_financial_statements(
@@ -1543,10 +1568,14 @@ impl TiingoServer {
     #[rmcp::tool(
         title = "Daily valuation ratios",
         description = "Get the daily market value, enterprise value, P/E, P/B and trailing PEG ratio of one company. \
-                       Use it for valuation today or over time. For revenue, profit and other reported figures use get_financial_statements, for dividend yield use get_dividend_yield, and for share prices use get_stock_prices. \
-                       Pass start_date, because without dates every day since the 1990s can be returned, about 1.5 MB. To get only the latest values, use a start_date a few days ago. \
+                       Use it for valuation today or over time. \
+                       For revenue, profit and other reported figures use get_financial_statements, for dividend yield use get_dividend_yield, and for share prices use get_stock_prices. \
+                       Pass start_date, because without dates every day since the 1990s can be returned, about 1.5 MB. \
+                       To get only the latest values, use a start_date a few days ago. \
                        Rows are oldest first unless sort is set. \
-                       Fundamentals are a paid add-on. Without it only the Dow 30 companies are available, for evaluation. ETFs and funds are not covered.",
+                       Fundamentals are a paid add-on. \
+                       Without it only three years of data for the Dow 30 companies are available, for evaluation, and a request for another company can fail with an HTTP 400 error. \
+                       ETFs and funds are not covered.",
         output_schema = structured_output_schema()
     )]
     async fn get_daily_fundamentals(
@@ -1569,10 +1598,11 @@ impl TiingoServer {
     #[rmcp::tool(
         title = "Company sector and industry",
         description = "Get the sector, industry, SIC code, location, reporting currency, website and SEC filings link of 1 to 100 companies. \
-                       Use it to group or compare companies by business. For the exchange, description and price dates of one symbol use get_stock_metadata, and to find a symbol from a name use search_tiingo_assets. \
-                       statementLastUpdated and dailyLastUpdated show when the data behind get_financial_statements and get_daily_fundamentals last changed. \
+                       Use it to group or compare companies by business. \
+                       For the exchange, description and price dates of one symbol use get_stock_metadata, and to find a symbol from a name use search_tiingo_assets. statementLastUpdated and dailyLastUpdated show when the data behind get_financial_statements and get_daily_fundamentals last changed. \
                        Unknown tickers are left out of the result without an error. \
-                       This data belongs to the paid fundamentals add-on. Without it only the Dow 30 companies are available, for evaluation.",
+                       This data belongs to the paid fundamentals add-on. \
+                       Without it only the Dow 30 companies are available, for evaluation, and a request for another company can fail with an HTTP 400 error.",
         output_schema = structured_output_schema()
     )]
     async fn get_company_meta(
@@ -1714,15 +1744,13 @@ impl TiingoServer {
 
     #[rmcp::tool(
         title = "Read live prices",
-        description = "Read the events of a live subscription in arrival order, and wait if there \
-            are none yet. Call it in a loop after start_market_data_subscription, with the \
-            sequence of the last event you processed as after_sequence. The same number \
-            returns the same events again. Each event has the price data in payload, and flags \
-            that mark an exact repeat or a time older than an earlier event. An empty list means \
-            that no data arrived, which is normal when a market is closed. Four states are final, \
-            and then you need a new subscription: stopped; expired after 30 minutes, or 5 \
-            minutes without a call; data_gap when more than 2,048 events or 8 MiB were not \
-            confirmed in time; and failed, with the reason in terminalError.",
+        description = "Read the events of a live subscription in arrival order, and wait if there are none yet. \
+                       Call it in a loop after start_market_data_subscription, with the sequence of the last event you processed as after_sequence. \
+                       The same number returns the same events again. \
+                       Each event has a sequence, the symbol, the price data in payload, and the flags duplicate for an exact repeat and outOfOrder for an older time. \
+                       An empty list is normal when a market is closed. \
+                       If the state is reconnecting, keep polling, but prices sent in that time are lost. \
+                       Four states are final, and then you need a new subscription: stopped; expired after 30 minutes, or 5 minutes without a call; data_gap when more than 2,048 events or 8 MiB were not confirmed in time; and failed, with the reason in terminalError.",
         annotations(
             read_only_hint = true,
             idempotent_hint = true,

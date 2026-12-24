@@ -203,7 +203,7 @@ const PROMPTS: [Definition; 12] = [
             with_suggestions(
                 optional(
                     "period",
-                    "How far back to look, as a number and a unit, for example 1 day. Tiingo keeps about three months of news. The default is 1 week.",
+                    "How far back to look, as a number and a unit, for example 1 day. Paid Tiingo plans cover about the last three months. The default is 1 week.",
                 ),
                 NEWS_PERIODS,
             ),
@@ -567,7 +567,7 @@ fn earnings_report_analysis(arguments: &Arguments, today: NaiveDate) -> Result<S
          Steps:\n\
          1. Call get_financial_statements with ticker={ticker}, start_date={statements_start} and end_date={date}. Dates are fiscal period ends, so the report covers the newest quarter in the result. Quarter 0 is an annual report. The range also holds the same quarter one year earlier.\n\
          2. Call get_stock_prices with ticker={ticker}, start_date={prices_start} and end_date={prices_end} for the price reaction.\n\
-         3. Call get_news with tickers={ticker}, start_date={news_start}, end_date={news_end} and limit=50. Tiingo keeps about three months of news and returns the oldest articles it has for older dates, so ignore every article whose publishedDate is outside this range.\n\n\
+         3. Call get_news with tickers={ticker}, start_date={news_start}, end_date={news_end} and limit=50. Tiingo plans cover about three months of news, and a request for older dates returns the oldest articles available, so ignore every article whose publishedDate is outside this range.\n\n\
          Write a review with these sections:\n\
          - **Financial Results**: Revenue (revenue), net income (netinc), diluted EPS (epsDil) and margins, compared with the same quarter one year earlier.\n\
          - **Expectations Context**: Do not label the result a beat or miss unless an article supplies an explicit consensus comparison.\n\
@@ -716,7 +716,7 @@ fn news_briefing(arguments: &Arguments, today: NaiveDate) -> Result<String, Erro
         "Write a news briefing about {subject} for the past {label}, from {start} to {today}, with Tiingo news.\n\n\
          Steps:\n\
          1. Call get_news with {filter}start_date={start}, sort_by=publishedDate and limit=50. Leave out end_date, because Tiingo stops at the start of the end day and would drop the articles from today.\n\
-         2. Check publishedDate and drop every article from before {start}. Tiingo keeps about three months of news and returns the oldest articles it has for older dates.\n\
+         2. Check publishedDate and drop every article from before {start}. Tiingo plans cover about three months of news, and a request for older dates returns the oldest articles available.\n\
          3. If all 50 articles are inside the range, call get_news again with the same values and offset=50, one time.\n\
          4. Do not use the tags filter to choose a topic, because Tiingo ignores it. Choose articles by title and description instead.\n\n\
          Write the briefing like this:\n\
