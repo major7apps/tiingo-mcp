@@ -49,4 +49,4 @@ jobs:
         run: |
           "$RUNNER_TEMP/mcp-publisher" validate
           "$RUNNER_TEMP/mcp-publisher" login github-oidc
-          "$RUNNER_TEMP/mcp-publisher" publish
+          "$RUNNER_TEMP/mcp-publisher" publish --skip-existing
