@@ -1,25 +1,25 @@
 class TiingoMcp < Formula
   desc "Tiingo MCP server for stock market data, forex, crypto, news, and fundamentals"
   homepage "https://github.com/major7apps/tiingo-mcp"
-  version "2.3.5"
+  version "2.4.0"
   if OS.mac?
     if Hardware::CPU.arm?
-      url "https://github.com/major7apps/tiingo-mcp/releases/download/v2.3.5/tiingo-mcp-aarch64-apple-darwin.tar.xz"
-      sha256 "4a15484b03c68478ec130f9fb78075ba8d3256a410598d950b7731603e21bc93"
+      url "https://github.com/major7apps/tiingo-mcp/releases/download/v2.4.0/tiingo-mcp-aarch64-apple-darwin.tar.xz"
+      sha256 "95e1380fdbe2918987da0cdb5d9e84ea3c771a2afeb1b6c3f279db2c7a0dfcdc"
     end
     if Hardware::CPU.intel?
-      url "https://github.com/major7apps/tiingo-mcp/releases/download/v2.3.5/tiingo-mcp-x86_64-apple-darwin.tar.xz"
-      sha256 "198abb57a2de4295824421e3771bd30bc98e261d001578a9a09ff286f5bce23e"
+      url "https://github.com/major7apps/tiingo-mcp/releases/download/v2.4.0/tiingo-mcp-x86_64-apple-darwin.tar.xz"
+      sha256 "fe805401b02c0ff4b3f1aa79138793985dc168aa87138dbc9ef2302c4109fdc0"
     end
   end
   if OS.linux?
     if Hardware::CPU.arm?
-      url "https://github.com/major7apps/tiingo-mcp/releases/download/v2.3.5/tiingo-mcp-aarch64-unknown-linux-musl.tar.xz"
-      sha256 "bf3dc40ff0708ce686bf88190750ad5c7712055ee3449ed64bf3a673bc6b50ea"
+      url "https://github.com/major7apps/tiingo-mcp/releases/download/v2.4.0/tiingo-mcp-aarch64-unknown-linux-musl.tar.xz"
+      sha256 "04a2cb360153e279b9fa433ff2d9dcd8154b60c7673650634be4d13f193fabe0"
     end
     if Hardware::CPU.intel?
-      url "https://github.com/major7apps/tiingo-mcp/releases/download/v2.3.5/tiingo-mcp-x86_64-unknown-linux-musl.tar.xz"
-      sha256 "c91609a2b65a64976ec708ef628b40045614650ff18a4854acdc5420808196da"
+      url "https://github.com/major7apps/tiingo-mcp/releases/download/v2.4.0/tiingo-mcp-x86_64-unknown-linux-musl.tar.xz"
+      sha256 "1c5368698a081dacf136c88d9bf80f574c2a6dd5911884ab053511c2bd98cb3e"
     end
   end
   license "MIT"
