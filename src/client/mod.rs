@@ -91,8 +91,8 @@ impl TiingoClient {
                     "set TIINGO_API_KEY before calling Tiingo tools".to_owned(),
                 )
             })?;
-        let mut authorization =
-            HeaderValue::from_str(&format!("Token {api_key}")).map_err(|_| {
+        let mut authorization = HeaderValue::from_bytes(format!("Token {api_key}").as_bytes())
+            .map_err(|_| {
                 TiingoError::Configuration("TIINGO_API_KEY contains invalid characters".to_owned())
             })?;
         authorization.set_sensitive(true);
