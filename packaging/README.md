@@ -55,6 +55,20 @@ gh workflow run mcp-registry.yml -f tag=v2.3.5
 
 Preview the generated file with `bash packaging/mcp-registry/server-json.sh v2.3.5`. A published registry version cannot be replaced.
 
+## Publish to PyPI
+
+Several MCP directories still tell people to run `uvx tiingo-mcp` or `pip install tiingo-mcp`, which installed the Python version before 2.0.0. Publishing the Rust binary under the same [PyPI](https://pypi.org/project/tiingo-mcp/) name makes those commands install the current server, and it stops anyone else from registering the name.
+
+After a stable release, the release workflow starts `.github/workflows/pypi.yml`. It puts the binaries from the release archives into one wheel per platform, installs each wheel on its own system, and publishes them. PyPI checks the repository through GitHub's OIDC token, so the job needs no stored secret.
+
+The PyPI run is separate from the release run, so check it after each release. To retry it, or to publish an existing release, run the workflow by hand:
+
+```bash
+gh workflow run pypi.yml -f tag=v2.3.5
+```
+
+Build the wheels locally with `bash packaging/pypi/wheels.sh v2.3.5 <output-directory>`. The script needs Linux and a signed-in GitHub CLI. A published PyPI version cannot be replaced. PyPI shows [pypi/README.md](pypi/README.md) as the project description.
+
 ## Keep the directory listings current
 
 [Glama](https://glama.ai/mcp/servers/major7apps/tiingo-mcp) builds its own container from settings saved on its site (Admin > Dockerfile), not from this repository. Update them there if the way to install or start the server changes. They kept the old Python commands after 2.0.0, so the builds there failed until this was fixed on 2026-12-24.
@@ -81,4 +95,4 @@ Keep the version synchronized in `Cargo.toml`, `Cargo.lock`, and `mcpb/manifest.
 
 Verify public installation methods before announcing them in the README. Keep download links on `releases/latest/` and `releases/latest/download/`.
 
-Publishing a crate, tag, GitHub release, desktop bundle, or Homebrew formula requires release authorization. A successful local build is preparation for publication.
+Publishing a crate, PyPI wheel, tag, GitHub release, desktop bundle, or Homebrew formula requires release authorization. A successful local build is preparation for publication.
