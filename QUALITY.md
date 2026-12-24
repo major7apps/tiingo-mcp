@@ -46,10 +46,12 @@ See [packaging/README.md](packaging/README.md) for Homebrew publication setup an
 - `tests/websocket_protocol.rs` covers official message/frame shapes and malformed or unknown input.
 - `tests/websocket_lifecycle.rs` covers validation, queue limits, cursor replay, data gaps, reconnects, liveness, expiry, redaction, cancellation, and worker cleanup with controlled clocks/sockets. Raw opcode/UTF-8 regressions cover active, initial, update and recovery receive paths while retaining abrupt-disconnect recovery. Registry regressions hold startup publication until the worker is terminal and require the returned state even after terminal-session pruning removes its entry.
 - `tests/websocket_logging.rs` runs a child process against a concrete mock socket with dependency trace logging requested and proves credentials and upstream subscription IDs never reach stdout or stderr.
+- `tests/mcp_protocol.rs` checks the wire output of the binary for protocol versions 2025-11-25 and 2026-07-28: capabilities, cache hints, server identity, error codes, argument errors, and completion.
+- `tests/mcp_guidance.rs` checks that the server instructions, prompts, and guides name only real tools and arguments, and that a guide or the capabilities resource covers every tool.
 - `tests/mcp_resources.rs`, `tests/mcp_prompts.rs`, and `tests/project_docs.rs` enforce reference validity and the public resource/document surface.
 - `tests/stdio_process.rs` proves initialization, cancellation, EOF shutdown, and stdout purity in a child process. `tests/live_mcp.rs` adds deterministic classified-error checks and ignored actual-stdio REST/subscription-update cases.
 
-`tests/contract/baseline/v1-mcp.json` is the immutable 17-tool parity oracle. `tests/mcp_contract.rs` applies only named correctness/additive deltas, verifies the exact optional REST controls and broader interval domains listed in [API_SURFACE.md](API_SURFACE.md#approved-rest-controls), preserves the original 17 names, required inputs, omission behavior and results, and separately requires 43 tools, three fixed resources, one resource template, and five prompts. The frozen baseline remains immutable.
+`tests/contract/baseline/v1-mcp.json` is the immutable 17-tool parity oracle. `tests/mcp_contract.rs` applies only named correctness/additive deltas, verifies the exact optional REST controls and broader interval domains listed in [API_SURFACE.md](API_SURFACE.md#approved-rest-controls), preserves the original 17 names, required inputs, omission behavior and results, and separately requires 43 tools, three fixed resources, one resource template, and twelve prompts. The v1 guides and prompt texts are approved rewrites: the test stores a digest of each frozen text, and it checks that the new text keeps every v1 section and tool. The frozen baseline remains immutable.
 
 Every new REST route/query, MCP tool call, WebSocket frame/parser branch, and lifecycle transition begins with a deterministic failing test. New client, MCP, and runtime code receives direct coverage; aggregate coverage alone is insufficient.
 
@@ -77,6 +79,6 @@ Tests must prove that API keys, authorization headers, upstream subscription IDs
 
 ## Documentation freshness
 
-Changes to registered tools, routes, access language, lifecycle bounds, commands, CI, resources, templates, or prompts update the matching root references in the same change. `AGENTS.md` remains a map. `tests/project_docs.rs` resolves root links, preserves the `CLAUDE.md` symlink, parses embedded JSON, checks guide tool names against real discovery, and requires each discovered tool exactly once in the README and [API_SURFACE.md](API_SURFACE.md) tool tables.
+Changes to registered tools, routes, access language, lifecycle bounds, commands, CI, resources, templates, or prompts update the matching root references in the same change. `AGENTS.md` remains a map. `tests/project_docs.rs` resolves root links, preserves the `CLAUDE.md` symlink, parses embedded JSON, and requires each discovered tool exactly once in the README and [API_SURFACE.md](API_SURFACE.md) tool tables.
 
 Entitlement and beta statements are source-dated. Review [API_SURFACE.md](API_SURFACE.md), capabilities, and guides against official Tiingo sources when behavior changes or before release; do not promise plan-tier access from an old observation.

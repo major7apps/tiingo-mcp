@@ -1,22 +1,70 @@
 {
   "asset_class": "market-data",
   "availability": {
-    "as_of": "2026-11-21",
+    "as_of": "2026-12-24",
     "official_sources": [
       "https://www.tiingo.com/documentation/general/overview",
+      "https://www.tiingo.com/documentation/websockets/equity-realtime-stock-data",
       "https://www.tiingo.com/documentation/websockets/iex",
-      "https://www.tiingo.com/documentation/websockets/equity-realtime-stock-data"
+      "https://www.tiingo.com/documentation/websockets/crypto",
+      "https://www.tiingo.com/documentation/websockets/forex",
+      "https://www.tiingo.com/documentation/websockets/boats"
     ],
-    "statement": "Upstream IEX and consolidated-equity WebSocket access depends on current Tiingo account entitlements; these finite tools do not add an MCP WebSocket transport."
+    "statement": "The consolidated, IEX and crypto feeds are part of every Tiingo plan. boats needs a paid add-on. iex levels 0 and 5 need a market data agreement with IEX. A subscription that ends with state failed and terminalError entitlement means that the user's plan does not include that feed."
   },
   "common_pitfalls": [
-    "IEX defaults to threshold 6; levels 0 and 5 require explicit confirmation of a direct IEX market-data agreement.",
-    "Use 24x5 Consolidated for derived US equity reference prices and liquidity estimates from Sunday 8pm through Friday 8pm ET on all self-serve plans. Use threshold 6 for reference prices or 4 for liquidity estimates.",
-    "Poll by local arrival sequence and stop every subscription when finished; threshold changes require stop/start.",
-    "A data_gap terminal state means queue bounds were exceeded and cached continuity must be re-established."
+    "An empty poll means that no price changed. It is not an error.",
+    "Tiingo accepts unknown symbols without an error and never sends data for them. Check a symbol that stays silent while its market is open.",
+    "A subscription ends 30 minutes after it starts, or after 5 minutes without a poll or an update. Its state is then expired.",
+    "data_gap means that events arrived faster than you read them, so some may be missing. Start a new subscription, follow fewer symbols, or poll more often.",
+    "The states stopped, expired, failed and data_gap are final. For failed, terminalError gives the reason: authentication, entitlement, transport or protocol.",
+    "Crypto quotes and trades come from single exchanges, so prices for the same pair differ between events."
   ],
-  "description": "Finite start, poll, update, and stop lifecycle for upstream IEX and consolidated-equity market data.",
-  "ticker_format": "One to 100 explicit uppercase equity symbols; wildcards are not supported",
+  "description": "Live price updates for stocks, crypto pairs and currency pairs. You start a subscription, poll it for events, change its symbols and stop it.",
+  "services": {
+    "boats": {
+      "default_threshold_level": 3,
+      "hours": "8:00 PM to 3:59 AM ET, Sunday through Thursday",
+      "levels": {
+        "3": "Quotes and trades from the Blue Ocean overnight venue"
+      }
+    },
+    "consolidated": {
+      "default_threshold_level": 6,
+      "hours": "Sunday 8:00 PM to Friday 8:00 PM ET",
+      "levels": {
+        "4": "Estimated liquidity: spread, bid and ask",
+        "6": "Reference prices"
+      }
+    },
+    "crypto": {
+      "default_threshold_level": 5,
+      "hours": "All hours",
+      "levels": {
+        "2": "Quotes and trades from each exchange",
+        "5": "Trades from each exchange"
+      }
+    },
+    "forex": {
+      "default_threshold_level": 4,
+      "hours": "While currency markets are open, which excludes the weekend",
+      "levels": {
+        "4": "FX Interbank, the consolidated feed",
+        "5": "The older legacy feed",
+        "6": "FX Interbank for accounts with compliance limits"
+      }
+    },
+    "iex": {
+      "default_threshold_level": 6,
+      "hours": "US market hours",
+      "levels": {
+        "0": "Every IEX update, with an IEX agreement",
+        "5": "Filtered quotes and trades, with an IEX agreement",
+        "6": "Reference prices"
+      }
+    }
+  },
+  "ticker_format": "1 to 100 symbols that match the service: AAPL or BRK-A for consolidated, iex and boats, btcusd for crypto, and eurusd or xauusd for forex. Wildcards are not supported.",
   "tools": [
     "start_market_data_subscription",
     "poll_market_data_subscription",
@@ -24,8 +72,11 @@
     "stop_market_data_subscription"
   ],
   "workflows": [
-    "Start one service with explicit symbols and the least privileged supported threshold.",
-    "Poll with the last processed local sequence; repeated cursors replay retained events deterministically.",
-    "Update symbols without changing threshold, then stop and await worker cleanup when complete."
+    "Step 1: call start_market_data_subscription with service and symbols, and keep the returned id.",
+    "Step 2: call poll_market_data_subscription with that id and after_sequence=0. A poll waits up to 5 seconds for new events.",
+    "Step 3: poll again with after_sequence set to the sequence of the last event you received. If no events came back, use the same value again.",
+    "Step 4: call update_market_data_subscription to add or remove symbols. To change threshold_level or service, stop the subscription and start a new one.",
+    "Step 5: call stop_market_data_subscription when you are finished. A server can hold 8 subscriptions at a time.",
+    "For one current price, use get_equity_realtime_snapshot, get_crypto_quote or get_forex_quote instead of a subscription."
   ]
 }

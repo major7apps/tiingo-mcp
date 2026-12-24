@@ -3,7 +3,7 @@
   "name": "tiingo-mcp",
   "display_name": "Tiingo MCP",
   "version": "2.3.5",
-  "description": "A Tiingo MCP server with 38 tools for stock market data, forex, crypto, funds, financial news, and fundamentals.",
+  "description": "A Tiingo MCP server with 43 tools for stock market data, forex, crypto, funds, financial news, and fundamentals.",
   "author": { "name": "Major7" },
   "repository": { "type": "git", "url": "https://github.com/major7apps/tiingo-mcp" },
   "license": "MIT",

@@ -1,36 +1,42 @@
 {
   "asset_class": "crypto",
   "availability": {
-    "as_of": "2026-10-04",
+    "as_of": "2026-12-24",
     "official_sources": [
       "https://www.tiingo.com/documentation/general/overview",
-      "https://www.tiingo.com/documentation/crypto"
+      "https://www.tiingo.com/documentation/crypto",
+      "https://www.tiingo.com/documentation/websockets/crypto"
     ],
-    "statement": "Access depends on current Tiingo account entitlements; a 403 means this credential is not entitled to the requested capability."
+    "statement": "Crypto prices are part of every Tiingo plan, including the free Starter plan. An error with kind entitlement (HTTP 403) means that the user's plan does not include the data."
   },
   "common_pitfalls": [
-    "Crypto tickers are lowercase (btcusd, not BTCUSD).",
-    "Crypto trades 24/7 -- no market-hours limitation.",
-    "get_crypto_quote with no tickers returns a large payload; filter by tickers when possible.",
-    "The deprecated /tiingo/crypto/top route is not implemented; current quotes use /tiingo/crypto/prices."
+    "get_crypto_quote, get_crypto_prices and get_crypto_top_of_book need tickers. Only get_crypto_metadata can list everything.",
+    "Tiingo leaves out unknown pairs without an error, so compare the result with your request.",
+    "Price history is cut off after about 5,000 bars and keeps the oldest ones. If the last bar is older than your end_date, use a longer interval or a shorter range.",
+    "The best bid can be above the best ask in get_crypto_top_of_book, because they can come from different exchanges. Tiingo marks this route as deprecated, but it still works.",
+    "Crypto trades at all hours. Daily bars follow UTC days, and a finished daily bar can still change for 10 to 15 minutes after midnight UTC.",
+    "A missing bar for a small pair usually means that it did not trade in that interval.",
+    "volume is in the base currency. volumeNotional is in the quote currency."
   ],
-  "current_price_route": "/tiingo/crypto/prices",
-  "description": "Cryptocurrency prices, metadata, and historical data across exchanges.",
-  "ticker_format": "Lowercase base+quote, e.g. btcusd, ethusd, solusd",
+  "description": "Current prices, bid and ask, and price history for thousands of crypto pairs, combined across exchanges.",
+  "request_controls": {
+    "exchanges": "The quote, history and top of book tools accept exchanges, a list of 1 to 100 exchange codes in upper case, such as [\"GDAX\"].",
+    "intervals": "resample_freq is a whole number followed by min, hour or day, such as 45min, 4hour or 1day. The default is 5min.",
+    "raw_data": "include_raw_exchange_data=true adds exchangeData, the same values for each exchange."
+  },
+  "ticker_format": "Base and quote currency in lowercase without a separator, such as btcusd, ethusd or ethbtc.",
   "tools": [
+    "get_crypto_metadata",
     "get_crypto_quote",
     "get_crypto_prices",
-    "get_crypto_metadata"
+    "get_crypto_top_of_book"
   ],
   "workflows": [
-    "Use get_crypto_metadata to discover available tickers and supported exchanges.",
-    "Use get_crypto_quote for current prices; omit tickers to get all supported cryptos.",
-    "Use get_crypto_prices for historical OHLCV data at various intraday or daily intervals.",
-    "Pass comma-separated tickers to get_crypto_prices for multiple assets at once.",
-    "Use the separate crypto-yield guide for lending platforms, pools, ticks, and metrics."
-  ],
-  "request_controls": {
-    "prices": "get_crypto_quote and get_crypto_prices accept exchanges arrays of 1 to 100 identifiers, preserving exchange spelling and order.",
-    "intervals": "Both price tools accept resample_freq as a positive integer followed by min, hour, or day (for example 45min, 4hour, or 2day)."
-  }
+    "Find a pair: call get_crypto_metadata. It returns ticker, base currency, quote currency, name and description. Without tickers, it lists every pair.",
+    "Current price: call get_crypto_quote with tickers. It returns price bars, by default 5-minute bars for the current day, and the close of the newest bar is the current price.",
+    "Bid and ask: call get_crypto_top_of_book. It returns the best bid and ask across exchanges, and the last trade.",
+    "History: call get_crypto_prices with start_date, end_date and resample_freq. Use 1day for long periods.",
+    "Several pairs: pass up to 100 tickers in one call.",
+    "Lending rates: read tiingo://guide/crypto-yield. Live prices: read tiingo://guide/market-data."
+  ]
 }

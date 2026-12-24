@@ -1,31 +1,42 @@
 {
   "asset_class": "forex",
   "availability": {
-    "as_of": "2026-10-04",
+    "as_of": "2026-12-24",
     "official_sources": [
       "https://www.tiingo.com/documentation/general/overview",
-      "https://www.tiingo.com/documentation/forex"
+      "https://www.tiingo.com/documentation/forex",
+      "https://www.tiingo.com/documentation/websockets/forex"
     ],
-    "statement": "Access depends on current Tiingo account entitlements; a 403 means this credential is not entitled to the requested capability."
+    "statement": "Forex access depends on the user's Tiingo plan. Accounts with compliance limits can use only the older feed and must pass legacy=true, or they get an entitlement error (HTTP 403)."
   },
   "common_pitfalls": [
-    "Tickers must be lowercase (eurusd, not EURUSD).",
-    "Forex market is 24/5 -- weekends have no data.",
-    "resample_freq '1day' is distinct from EOD stock resampling."
+    "Forex data has no volume. Bars show the open, high, low and close of the mid price, which is halfway between bid and ask.",
+    "There are two feeds. FX Interbank is the default, with more pairs, such as usdngn. legacy=true selects the older feed.",
+    "FX Interbank history starts on 2026-12-07. Tiingo fills earlier dates from the legacy feed.",
+    "History starts on 2020-01-01. A range that ends before that date returns an error.",
+    "Price history is cut off after about 6,900 bars and keeps the oldest ones. If the last bar is older than your end_date, use a longer interval or a shorter range.",
+    "get_forex_quotes leaves out unknown pairs without an error, so compare the result with your request.",
+    "Inverse pairs are not calculated for you. If usdeur is missing, use eurusd and divide 1 by the rate.",
+    "Currency markets close at the weekend. A missing minute bar means that the mid price did not change.",
+    "Symbols such as us500usd and us10yusd follow an index or a bond, but they are not official index values."
   ],
-  "description": "Foreign exchange currency pairs with real-time quotes and historical prices.",
-  "ticker_format": "Lowercase concatenated pair, e.g. eurusd, gbpusd, usdjpy",
+  "description": "Current rates and rate history for currency pairs and metals.",
+  "request_controls": {
+    "feed": "get_forex_quote, get_forex_quotes and get_forex_prices accept legacy. Leaving it out is the same as false.",
+    "intervals": "get_forex_prices accepts a whole number followed by min or hour, such as 45min or 4hour, and 1day. The default is 5min."
+  },
+  "ticker_format": "Base and quote currency in lowercase without a separator, such as eurusd, usdjpy or xauusd for gold.",
   "tools": [
+    "get_forex_metadata",
     "get_forex_quote",
     "get_forex_quotes",
     "get_forex_prices"
   ],
   "workflows": [
-    "Use get_forex_quote for the current top-of-book bid/ask for a pair.",
-    "Use get_forex_quotes for a bounded batch of one to 100 currency pairs.",
-    "Use get_forex_prices for historical OHLCV data; supports 1min to 1day resampling."
-  ],
-  "request_controls": {
-    "intervals": "get_forex_prices accepts custom positive integer min or hour intervals; existing 1day remains supported."
-  }
+    "Find a pair: call get_forex_metadata. It returns ticker, base currency, quote currency, name and description. Pass tickers to check known pairs, or leave them out to list every pair.",
+    "Current rate of one pair: call get_forex_quote. It returns bidPrice, askPrice, midPrice and sizes.",
+    "Current rates of 1 to 100 pairs: call get_forex_quotes.",
+    "History: call get_forex_prices with start_date, end_date and resample_freq. Use 1day for long periods.",
+    "Live rates: read tiingo://guide/market-data."
+  ]
 }

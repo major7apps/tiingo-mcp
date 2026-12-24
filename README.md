@@ -6,7 +6,7 @@
 
 `tiingo-mcp` is a Rust [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server for stock market data from [Tiingo](https://www.tiingo.com). Use it with Claude Code, Claude Desktop, or another MCP client to request stock prices, forex rates, crypto prices, fund data, financial news, and company fundamentals.
 
-The server exposes 43 tools, and it also provides three fixed resources, one resource template, and five prompts. The tools cover these areas:
+The server exposes 43 tools, and it also provides three fixed resources, one resource template, and twelve prompts. The tools cover these areas:
 
 - End of day (EOD) stock prices, intraday IEX prices, and consolidated and overnight (BOATS) equity prices
 - Forex, crypto, Crypto Yield, and mutual fund and ETF fees
@@ -338,20 +338,33 @@ The server includes reference documents that clients can read without calling th
 
 | Resource | Description |
 |----------|-------------|
-| `tiingo://capabilities` | Server capabilities and dated notes on which Tiingo features each tool needs |
-| `tiingo://fundamentals/definitions` | Definitions of common fundamental metrics |
-| `tiingo://guide/date-formats` | Date formats, resample intervals, sort options, and other parameters |
-| `tiingo://guide/{asset_class}` | A guide for one data area, e.g., stocks, forex, crypto, funds, news, or fundamentals |
+| `tiingo://capabilities` | The datasets that the server covers, what each one needs from a Tiingo plan, and what each error means |
+| `tiingo://fundamentals/definitions` | Names and meanings of common fundamental metrics |
+| `tiingo://guide/date-formats` | Date format, bar intervals, history limits, and sort options |
+| `tiingo://guide/{asset_class}` | A guide for one dataset: which tool to use, symbol formats, workflows, and common mistakes |
+
+The guides are `corporate-actions`, `crypto`, `crypto-yield`, `forex`, `fundamentals`, `funds`, `market-data`, `news`, `search`, and `stocks`.
 
 ## Prompts
 
+Each prompt gives the model a list of steps with real dates, and it says what to do when your plan does not include a dataset or when a result is empty. Arguments in parentheses are optional.
+
 | Prompt | Arguments | Description |
 |--------|-----------|-------------|
-| `analyze-stock` | `ticker`, `include_news` | Full analysis of one stock |
-| `compare-stocks` | `ticker1`, `ticker2`, `period` | Comparison of two stocks |
-| `crypto-market-overview` | `tickers` | Crypto market summary with seven day trends |
-| `earnings-report-analysis` | `ticker`, `earnings_date` | Review of an earnings report, the price reaction, and related news |
-| `forex-pair-analysis` | `pair`, `period` | Trend and volatility review for a currency pair |
+| `analyze-stock` | `ticker`, (`include_news`) | Company details, current price, 30-day trend, valuation, and news for one stock |
+| `compare-stocks` | `ticker1`, `ticker2`, (`period`) | Price change, valuation, and dividend yield of two stocks, without picking a winner |
+| `crypto-market-overview` | (`tickers`) | Current prices, 24-hour changes, and 7-day trends for crypto pairs |
+| `earnings-report-analysis` | `ticker`, `earnings_date` | Reported figures, price reaction, and news around one earnings report |
+| `forex-pair-analysis` | `pair`, (`period`) | Current rate, trend, and volatility of a currency pair or metal |
+| `watchlist-snapshot` | `tickers` | Current price and daily change for a list of US stocks and ETFs |
+| `monitor-live-prices` | `symbols`, (`service`) | Live prices from a subscription that the model starts, polls, updates, and stops |
+| `dividend-income-review` | `tickers`, (`period`) | Dividends that were paid over a period, with the latest yield |
+| `news-briefing` | (`tickers`), (`period`) | Recent news for chosen tickers or for the whole market, with sources |
+| `compare-fund-fees` | `tickers` | Expense ratios, sales charges, and share classes of mutual funds and ETFs |
+| `crypto-yield-comparison` | (`asset`), (`platforms`) | Supply and borrow rates for one token across lending pools |
+| `find-symbol` | `query`, (`asset_type`) | The right symbol and dataset for a name, a partial ticker, or an ISIN |
+
+Write a `period` as a number and a unit, such as `3 months`. Clients that support argument completion can suggest guide names and common argument values.
 
 ## Results and errors
 

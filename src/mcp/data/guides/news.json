@@ -1,30 +1,38 @@
 {
   "asset_class": "news",
   "availability": {
-    "as_of": "2026-10-04",
+    "as_of": "2026-12-24",
     "official_sources": [
       "https://www.tiingo.com/documentation/general/overview",
       "https://www.tiingo.com/documentation/news"
     ],
-    "statement": "Access depends on current Tiingo account entitlements; a 403 means this credential is not entitled to the requested capability."
+    "statement": "The News API is part of the Power and Commercial plans, not of the free Starter plan. It covers about the last three months. Longer history and the bulk archive need an agreement with Tiingo. An error with kind entitlement (HTTP 403) means that the user's plan does not include the data."
   },
   "common_pitfalls": [
-    "Default limit is 10 articles -- increase for broader searches.",
-    "Omitting tickers returns broad market news, not company-specific.",
-    "sort_by values are crawlDate and publishedDate (exact case required).",
-    "Institutional bulk downloads are excluded because their download URLs contain credentials and their payloads are unbounded."
+    "get_news returns 100 articles by default and 1,000 at most.",
+    "Dates before the plan's history return the oldest articles that Tiingo has, not an error or an empty list. Always check publishedDate.",
+    "Tiingo ignores the tags filter, and every value returns the same articles. Do not use it to choose a topic.",
+    "An unknown source returns an empty list.",
+    "Tickers in an article are those that Tiingo found when it read the article. Broad market articles can have none.",
+    "description can be missing when the publisher does not allow it.",
+    "Tiingo gives no sentiment score.",
+    "To find a company's ticker, use search_tiingo_assets. It does not search articles."
   ],
-  "description": "Financial news articles from 50M+ sources, filterable by ticker, tag, and source.",
-  "ticker_format": "Comma-separated uppercase symbols, e.g. AAPL,MSFT",
+  "description": "Financial news articles with title, description, source, link and related tickers.",
+  "request_controls": {
+    "paging": "limit accepts up to 1000. offset is the number of articles to skip."
+  },
+  "ticker_format": "Comma-separated ticker symbols, such as AAPL,MSFT.",
   "tools": [
-    "get_news"
+    "get_news",
+    "get_news_bulk_files"
   ],
   "workflows": [
-    "Filter by tickers to get company-specific news; multiple tickers = OR logic.",
-    "Filter by tags for topic-based news (e.g. earnings, dividends).",
-    "Use start_date/end_date to restrict date range; default returns most recent.",
-    "Paginate with limit and offset for large result sets.",
-    "Use sort_by='crawlDate' for recency or 'publishedDate' for article publish date.",
-    "Use the separate search guide to find Tiingo assets by ticker or name; it does not search articles."
+    "News about companies: call get_news with tickers, start_date and end_date.",
+    "Market news: call get_news without tickers. Choose articles by title and description.",
+    "News from one publisher: pass source with the domain, such as reuters.com.",
+    "More articles: raise limit, or repeat the call with offset increased by limit.",
+    "A regular sync: use sort_by=crawlDate, which is the time when Tiingo found the article. publishedDate is the default.",
+    "Bulk archive: call get_news_bulk_files to list the archive files with their dates and sizes. It returns no download links, because those links contain the user's API key."
   ]
 }

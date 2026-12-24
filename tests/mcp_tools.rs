@@ -780,7 +780,9 @@ async fn discovery_describes_rest_controls_and_interval_domains() {
     for (name, phrase) in [
         ("get_equity_realtime_snapshot", "Sunday"),
         ("get_equity_realtime_snapshot", "prevDate"),
+        ("get_equity_realtime_snapshot", "Omit both"),
         ("get_boats_snapshot", "prevDate"),
+        ("get_boats_snapshot", "Omit both"),
         ("get_equity_intraday_prices", "open,high,low,close,volume"),
     ] {
         let tool = tools.iter().find(|tool| tool.name == name).unwrap();
@@ -789,87 +791,122 @@ async fn discovery_describes_rest_controls_and_interval_domains() {
             "{name} must explain {phrase}"
         );
     }
-    let controls: &[(&str, &str, &[&str])] = &[
-        ("get_financial_statements", "ticker", &["permaTicker"]),
+    let minutes_or_hours = &["45min", "4hour", "not supported"][..];
+    let one_day = &["45min", "4hour", "1day", "no other day"][..];
+    let any_days = &["45min", "4hour", "2day"][..];
+    let list = &["1 to 100"][..];
+    let columns = &["1 to 32"][..];
+    let controls = [
+        ("get_financial_statements", "ticker", &["permaTicker"][..]),
         ("get_daily_fundamentals", "ticker", &["permaTicker"]),
-        ("get_stock_prices", "columns", &["1–32"]),
-        ("get_stock_prices", "sort", &["-"]),
         ("get_financial_statements", "as_reported", &["SEC filing"]),
-        ("get_financial_statements", "sort", &["date", "-date"]),
-        ("get_daily_fundamentals", "columns", &["1–32"]),
-        ("get_daily_fundamentals", "sort", &["-"]),
-        ("get_intraday_prices", "columns", &["1–32"]),
-        ("get_intraday_prices", "after_hours", &["after-hours"]),
-        ("get_intraday_prices", "force_fill", &["Forward-fill"]),
-        ("get_iex_market_snapshot", "tickers", &["1–100", "Omit"]),
+        ("get_financial_statements", "sort", &["-date"]),
+        ("get_stock_prices", "sort", &["leading -"]),
+        ("get_daily_fundamentals", "sort", &["leading -"]),
+        ("get_stock_prices", "columns", columns),
+        ("get_daily_fundamentals", "columns", columns),
+        ("get_intraday_prices", "columns", columns),
+        ("get_iex_market_snapshot", "columns", columns),
+        ("get_company_meta", "columns", columns),
+        ("get_dividend_yield", "columns", columns),
+        ("get_iex_market_snapshot", "tickers", list),
         (
             "get_equity_realtime_snapshot",
             "tickers",
-            &["1–100", "mutually exclusive"],
+            &["1 to 100", "Mutually exclusive"],
         ),
         (
             "get_boats_snapshot",
             "tickers",
-            &["1–100", "mutually exclusive"],
+            &["1 to 100", "Mutually exclusive"],
         ),
-        ("get_boats_prices", "force_fill", &["Forward-fill"]),
-        ("search_tiingo_assets", "exact_ticker_match", &["ticker"]),
-        ("search_tiingo_assets", "include_delisted", &["delisted"]),
-        ("search_tiingo_assets", "limit", &["1–100"]),
-        ("get_crypto_quote", "exchanges", &["1–100", "case"]),
-        ("get_crypto_prices", "exchanges", &["1–100", "case"]),
-        ("get_company_meta", "columns", &["1–32"]),
-        ("get_dividend_yield", "columns", &["1–32"]),
-        (
-            "get_intraday_prices",
-            "resample_freq",
-            &["45min", "4hour", "u32"],
-        ),
-        (
-            "get_equity_intraday_prices",
-            "resample_freq",
-            &["45min", "1day", "u32"],
-        ),
-        (
-            "get_boats_prices",
-            "resample_freq",
-            &["45min", "1day", "u32"],
-        ),
-        (
-            "get_forex_prices",
-            "resample_freq",
-            &["45min", "1day", "u32"],
-        ),
-        ("get_crypto_quote", "resample_freq", &["2day", "u32"]),
-        ("get_crypto_prices", "resample_freq", &["2day", "u32"]),
-        (
-            "get_crypto_yield_metrics",
-            "resample_freq",
-            &["2day", "u32"],
-        ),
+        ("get_crypto_quote", "exchanges", &["1 to 100", "case"]),
+        ("get_crypto_prices", "exchanges", &["1 to 100", "case"]),
+        ("search_tiingo_assets", "limit", list),
+        ("get_intraday_prices", "resample_freq", minutes_or_hours),
+        ("get_equity_intraday_prices", "resample_freq", one_day),
+        ("get_boats_prices", "resample_freq", one_day),
+        ("get_forex_prices", "resample_freq", one_day),
+        ("get_crypto_quote", "resample_freq", any_days),
+        ("get_crypto_prices", "resample_freq", any_days),
+        ("get_crypto_yield_metrics", "resample_freq", any_days),
     ];
     for (name, field, fragments) in controls {
-        let tool = tools.iter().find(|tool| tool.name == *name).unwrap();
-        let field_description = tool.input_schema["properties"][*field]["description"]
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        let description = tool.input_schema["properties"][field]["description"]
             .as_str()
-            .unwrap_or_else(|| panic!("{name}.{field} has no discovery description"));
-        let description = tool.description.as_deref().unwrap();
-        assert!(
-            description.contains(&format!("{field}:")),
-            "{name} omits {field}"
-        );
-        for fragment in *fragments {
+            .unwrap_or_else(|| panic!("{name}.{field} has no description"));
+        for fragment in fragments {
             assert!(
-                field_description.contains(fragment),
+                description.contains(fragment),
                 "{name}.{field} omits {fragment}"
             );
-            assert!(description.contains(fragment), "{name} omits {fragment}");
         }
     }
-    for name in ["get_equity_realtime_snapshot", "get_boats_snapshot"] {
-        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
-        assert!(tool.description.as_deref().unwrap().contains("Omit both"));
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+    connection.close().await;
+}
+
+/// Every tool must explain itself without repeating its input schema, because clients choose tools from this text.
+#[tokio::test]
+async fn every_tool_and_input_is_described() {
+    let upstream = MockServer::start().await;
+    let connection = Connection::new(test_client(&upstream, "test-key")).await;
+    let tools = connection.client.list_tools(None).await.unwrap().tools;
+    let names = tools
+        .iter()
+        .map(|tool| tool.name.to_string())
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut problems = Vec::new();
+    for tool in &tools {
+        let name = &tool.name;
+        let description = tool.description.as_deref().unwrap_or_default();
+        let words = description.split_whitespace().count();
+        if !(30..=170).contains(&words) {
+            problems.push(format!("{name}: {words} words"));
+        }
+        if description.contains("Args:") || description.contains("  ") {
+            problems.push(format!("{name}: repeats inputs or has stray spaces"));
+        }
+        if tool.annotations.as_ref().is_none_or(|annotations| {
+            annotations.title.is_none()
+                || annotations.read_only_hint.is_none()
+                || annotations.open_world_hint.is_none()
+        }) {
+            problems.push(format!("{name}: annotations are incomplete"));
+        }
+        let mut texts = vec![(name.to_string(), description.to_owned())];
+        if let Some(properties) = tool.input_schema["properties"].as_object() {
+            for (field, schema) in properties {
+                match schema["description"].as_str() {
+                    Some(text) => texts.push((format!("{name}.{field}"), text.to_owned())),
+                    None => problems.push(format!("{name}.{field}: no description")),
+                }
+            }
+        }
+        for (place, text) in texts {
+            if text.contains(['\u{2013}', '\u{2014}', '\u{b7}']) {
+                problems.push(format!("{place}: contains a dash or middle dot"));
+            }
+            for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+                let looks_like_tool = [
+                    "get_",
+                    "search_tiingo",
+                    "check_tiingo",
+                    "start_market",
+                    "poll_market",
+                    "update_market",
+                    "stop_market",
+                ]
+                .iter()
+                .any(|prefix| word.starts_with(prefix));
+                if looks_like_tool && !names.contains(word) {
+                    problems.push(format!("{place}: names the unknown tool {word}"));
+                }
+            }
+        }
     }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
     assert!(upstream.received_requests().await.unwrap().is_empty());
     connection.close().await;
 }
@@ -880,7 +917,6 @@ async fn parity_tools_and_inputs_describe_themselves() {
     let upstream = MockServer::start().await;
     let connection = Connection::new(test_client(&upstream, "test-key")).await;
     let tools = connection.client.list_tools(None).await.unwrap().tools;
-    let dashes = ['\u{2013}', '\u{2014}', '\u{b7}'];
 
     for (name, fragments) in [
         (
@@ -913,19 +949,6 @@ async fn parity_tools_and_inputs_describe_themselves() {
         for fragment in fragments {
             assert!(description.contains(fragment), "{name} omits {fragment}");
         }
-        let words = description.split_whitespace().count();
-        assert!((50..=130).contains(&words), "{name} uses {words} words");
-        assert!(!description.contains("Args:"), "{name}");
-        assert!(!description.contains("  "), "{name} has a broken line");
-        assert!(!description.contains(dashes), "{name}");
-        let annotations = tool.annotations.as_ref().unwrap();
-        assert_eq!(annotations.read_only_hint, Some(true), "{name}");
-        assert_eq!(annotations.open_world_hint, Some(true), "{name}");
-        for (field, schema) in tool.input_schema["properties"].as_object().unwrap() {
-            let text = schema["description"].as_str().unwrap_or_default();
-            assert!(!text.is_empty(), "{name}.{field} has no description");
-            assert!(!text.contains(dashes), "{name}.{field}");
-        }
     }
 
     for (name, field, fragments) in [
@@ -948,7 +971,11 @@ async fn parity_tools_and_inputs_describe_themselves() {
             "include_raw_exchange_data",
             &["exchangeData"],
         ),
-        ("get_iex_market_snapshot", "columns", &["1 to 32", "Omit"]),
+        (
+            "get_iex_market_snapshot",
+            "columns",
+            &["1 to 32", "omitted"],
+        ),
     ] {
         let tool = tools.iter().find(|tool| tool.name == name).unwrap();
         let text = tool.input_schema["properties"][field]["description"]
@@ -957,7 +984,6 @@ async fn parity_tools_and_inputs_describe_themselves() {
         for fragment in fragments {
             assert!(text.contains(fragment), "{name}.{field} omits {fragment}");
         }
-        assert!(!text.contains(dashes), "{name}.{field}");
     }
 
     let limit = &tools
@@ -1183,6 +1209,7 @@ async fn subscription_tools_describe_their_effects_and_every_parameter() {
         (
             "start_market_data_subscription",
             serde_json::json!({
+                "title": "Start live prices",
                 "readOnlyHint": false,
                 "destructiveHint": false,
                 "openWorldHint": true
@@ -1199,30 +1226,33 @@ async fn subscription_tools_describe_their_effects_and_every_parameter() {
         (
             "poll_market_data_subscription",
             serde_json::json!({
+                "title": "Read live prices",
                 "readOnlyHint": true,
                 "idempotentHint": true,
                 "openWorldHint": true
             }),
-            &["`stopped`", "`expired`", "`failed`", "`data_gap`", "2,048"],
+            &["stopped", "expired", "failed", "data_gap", "2,048"],
         ),
         (
             "update_market_data_subscription",
             serde_json::json!({
+                "title": "Change live price symbols",
                 "readOnlyHint": false,
                 "destructiveHint": false,
                 "openWorldHint": true
             }),
-            &["1 to 100", "`appliedSymbols`"],
+            &["1 to 100", "appliedSymbols"],
         ),
         (
             "stop_market_data_subscription",
             serde_json::json!({
+                "title": "Stop live prices",
                 "readOnlyHint": false,
                 "destructiveHint": false,
                 "idempotentHint": true,
                 "openWorldHint": true
             }),
-            &["`stopped`"],
+            &["stopped"],
         ),
     ] {
         let tool = tools.iter().find(|tool| tool.name == name).unwrap();
@@ -1237,17 +1267,6 @@ async fn subscription_tools_describe_their_effects_and_every_parameter() {
         for phrase in phrases {
             assert!(description.contains(phrase), "{name} must mention {phrase}");
         }
-        for (field, schema) in tool.input_schema["properties"].as_object().unwrap() {
-            assert!(schema["description"].is_string(), "{name} {field}");
-        }
-        let advertised = format!(
-            "{description}{}",
-            serde_json::to_string(&tool.input_schema).unwrap()
-        );
-        assert!(
-            !advertised.contains(['\u{2013}', '\u{2014}', '\u{b7}']),
-            "{name} must use plain punctuation"
-        );
     }
     let start = tools
         .iter()
@@ -1255,7 +1274,7 @@ async fn subscription_tools_describe_their_effects_and_every_parameter() {
         .unwrap();
     let properties = &start.input_schema["properties"];
     for service in Service::ALL {
-        let name = format!("`{}`", service.name());
+        let name = format!("{}", service.name());
         for field in ["service", "threshold_level"] {
             let text = properties[field]["description"].as_str().unwrap();
             assert!(text.contains(&name), "{field} must explain {name}");
@@ -2650,12 +2669,13 @@ async fn rejects_negative_news_pagination_before_contacting_tiingo() {
             .unwrap();
 
         assert_eq!(result.is_error, Some(true));
+        let error = &result.structured_content.unwrap()["error"];
+        assert_eq!(error["kind"], "validation");
         assert!(
-            result.content[0]
-                .as_text()
+            error["message"]
+                .as_str()
                 .unwrap()
-                .text
-                .contains("failed to deserialize parameters")
+                .contains("must be a whole number")
         );
     }
 

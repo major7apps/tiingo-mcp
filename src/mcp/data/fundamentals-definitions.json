@@ -1,105 +1,120 @@
 {
-  "description": "Curated reference of common Tiingo fundamental metrics. Use get_fundamentals_definitions tool to fetch the full live list from the API.",
+  "description": "The most used Tiingo fundamental metrics. name is the dataCode in get_financial_statements, or the field name in get_daily_fundamentals. Call get_fundamentals_definitions for the full list.",
   "metrics": [
     {
-      "description": "Market capitalisation (shares outstanding x price)",
+      "description": "Market capitalization: shares outstanding times price. Daily metric",
       "name": "marketCap",
       "statement_type": "overview"
     },
     {
-      "description": "Price-to-earnings ratio (price / trailing EPS)",
+      "description": "Enterprise value: market capitalization plus debt minus cash. Daily metric",
+      "name": "enterpriseVal",
+      "statement_type": "overview"
+    },
+    {
+      "description": "Price-to-earnings ratio: price divided by the earnings per share of the last four quarters. Daily metric",
       "name": "peRatio",
       "statement_type": "overview"
     },
     {
-      "description": "Price-to-book ratio (price / book value per share)",
+      "description": "Price-to-book ratio: price divided by book value per share. Daily metric",
       "name": "pbRatio",
       "statement_type": "overview"
     },
     {
-      "description": "Trailing PEG ratio over 1 year (P/E / earnings growth rate)",
+      "description": "PEG ratio: price-to-earnings ratio divided by the earnings growth of the past year. Daily metric",
       "name": "trailingPEG1Y",
       "statement_type": "overview"
     },
     {
       "description": "Total revenue (net sales)",
       "name": "revenue",
-      "statement_type": "income_statement"
+      "statement_type": "incomeStatement"
     },
     {
       "description": "Cost of revenue (cost of goods sold)",
       "name": "costRev",
-      "statement_type": "income_statement"
+      "statement_type": "incomeStatement"
     },
     {
-      "description": "Gross profit (revenue - cost of revenue)",
+      "description": "Gross profit: revenue minus cost of revenue",
       "name": "grossProfit",
-      "statement_type": "income_statement"
+      "statement_type": "incomeStatement"
     },
     {
-      "description": "Operating income (EBIT before interest and taxes)",
-      "name": "operatingIncome",
-      "statement_type": "income_statement"
+      "description": "Operating income",
+      "name": "opinc",
+      "statement_type": "incomeStatement"
     },
     {
-      "description": "Net income attributable to common shareholders",
-      "name": "netIncome",
-      "statement_type": "income_statement"
+      "description": "Net income",
+      "name": "netinc",
+      "statement_type": "incomeStatement"
+    },
+    {
+      "description": "Net income available to common shareholders",
+      "name": "netIncComStock",
+      "statement_type": "incomeStatement"
     },
     {
       "description": "Basic earnings per share",
       "name": "eps",
-      "statement_type": "income_statement"
+      "statement_type": "incomeStatement"
     },
     {
       "description": "Diluted earnings per share",
       "name": "epsDil",
-      "statement_type": "income_statement"
+      "statement_type": "incomeStatement"
     },
     {
       "description": "Total assets",
       "name": "totalAssets",
-      "statement_type": "balance_sheet"
+      "statement_type": "balanceSheet"
     },
     {
       "description": "Total liabilities",
       "name": "totalLiabilities",
-      "statement_type": "balance_sheet"
+      "statement_type": "balanceSheet"
     },
     {
-      "description": "Total shareholders equity",
-      "name": "totalEquity",
-      "statement_type": "balance_sheet"
+      "description": "Total shareholders' equity",
+      "name": "equity",
+      "statement_type": "balanceSheet"
     },
     {
-      "description": "Total debt (short-term + long-term borrowings)",
-      "name": "totalDebt",
-      "statement_type": "balance_sheet"
+      "description": "Total debt: current plus long-term borrowings",
+      "name": "debt",
+      "statement_type": "balanceSheet"
     },
     {
       "description": "Cash and cash equivalents",
-      "name": "totalCash",
-      "statement_type": "balance_sheet"
+      "name": "cashAndEq",
+      "statement_type": "balanceSheet"
     },
     {
-      "description": "Net cash from operating activities",
-      "name": "operatingCashFlow",
-      "statement_type": "cash_flow"
+      "description": "Net cash flow from operations",
+      "name": "ncfo",
+      "statement_type": "cashFlow"
     },
     {
-      "description": "Net cash from investing activities",
-      "name": "investingCashFlow",
-      "statement_type": "cash_flow"
+      "description": "Net cash flow from investing",
+      "name": "ncfi",
+      "statement_type": "cashFlow"
     },
     {
-      "description": "Net cash from financing activities",
-      "name": "financingCashFlow",
-      "statement_type": "cash_flow"
+      "description": "Net cash flow from financing",
+      "name": "ncff",
+      "statement_type": "cashFlow"
     },
     {
-      "description": "Free cash flow (operating cash flow - capital expenditures)",
+      "description": "Capital expenditure",
+      "name": "capex",
+      "statement_type": "cashFlow"
+    },
+    {
+      "description": "Free cash flow: cash flow from operations minus capital expenditure",
       "name": "freeCashFlow",
-      "statement_type": "cash_flow"
+      "statement_type": "cashFlow"
     }
   ]
 }

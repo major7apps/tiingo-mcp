@@ -297,10 +297,6 @@ async fn api_surface_uses_exact_rows_vocab_sources_and_live_inventory() {
 async fn embedded_references_parse_and_match_the_discovered_public_counts() {
     let connection = Connection::new().await;
     let tools = connection.client.list_tools(None).await.unwrap().tools;
-    let tool_names = tools
-        .iter()
-        .map(|tool| tool.name.as_ref())
-        .collect::<BTreeSet<_>>();
     assert_eq!(tools.len(), 43);
     assert_eq!(
         connection
@@ -330,26 +326,12 @@ async fn embedded_references_parse_and_match_the_discovered_public_counts() {
             .unwrap()
             .prompts
             .len(),
-        5
+        12
     );
 
-    let data_directory = repository_root().join("src/mcp/data");
-    for path in json_files(&data_directory) {
-        let value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap())
+    for path in json_files(&repository_root().join("src/mcp/data")) {
+        serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&path).unwrap())
             .unwrap_or_else(|error| panic!("{} must contain valid JSON: {error}", path.display()));
-        if path.parent() == Some(data_directory.join("guides").as_path()) {
-            for tool in value["tools"]
-                .as_array()
-                .unwrap_or_else(|| panic!("{} must declare a tools array", path.display()))
-            {
-                let tool = tool.as_str().unwrap();
-                assert!(
-                    tool_names.contains(tool),
-                    "{} references undiscoverable tool {tool}",
-                    path.display()
-                );
-            }
-        }
     }
 
     connection.close().await;
