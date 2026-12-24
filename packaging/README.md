@@ -43,6 +43,18 @@ An official `homebrew/core` formula requires a source build and acceptance by Ho
 
 Keep the install script available for Linux. The release binaries cover x86_64 and ARM64 Linux with static musl linking; Linux Homebrew installation needs its own verification before it is advertised.
 
+## Publish to the MCP Registry
+
+The [MCP Registry](https://registry.modelcontextprotocol.io) lists the server as `io.github.major7apps/tiingo-mcp`. After a stable release, the release workflow calls `.github/workflows/mcp-registry.yml`, which builds `server.json` from the release's five MCPB bundles and publishes it. The registry checks ownership through GitHub's OIDC token, so the job needs no stored secret.
+
+A failed registry job does not affect the release. To retry it, or to list an existing release, run the workflow by hand:
+
+```bash
+gh workflow run mcp-registry.yml -f tag=v2.3.5
+```
+
+Preview the generated file with `bash packaging/mcp-registry/server-json.sh v2.3.5`. A published registry version cannot be replaced.
+
 ## Verify the Windows installer
 
 The MSI installs the executable and offers PATH setup. Use a new terminal to check that `tiingo-mcp --version` works after installation. Also test MCP initialization, installation over an older MSI, and removal through Windows Settings.
