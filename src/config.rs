@@ -30,6 +30,9 @@ pub const SUPPORTED_TICKERS_URL: &str =
     "https://apimedia.tiingo.com/docs/tiingo/daily/supported_tickers.zip";
 pub const IEX_WEBSOCKET_URL: &str = "wss://api.tiingo.com/iex";
 pub const CONSOLIDATED_WEBSOCKET_URL: &str = "wss://api.tiingo.com/equity/intraday";
+pub const CRYPTO_WEBSOCKET_URL: &str = "wss://api.tiingo.com/crypto";
+pub const FOREX_WEBSOCKET_URL: &str = "wss://api.tiingo.com/fx";
+pub const BOATS_WEBSOCKET_URL: &str = "wss://api.tiingo.com/boats";
 
 #[derive(Clone, Debug)]
 pub struct RetryPolicy {

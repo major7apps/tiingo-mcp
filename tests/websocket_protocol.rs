@@ -3,9 +3,11 @@ use serde_json::json;
 use tiingo_mcp::{
     error::TiingoError,
     websocket::protocol::{
-        Authorization, ConsolidatedLiquidityUpdate, IexTopsUpdate, IexUpdateKind, Information,
-        MarketData, ProtocolCodec, RawMessage, RawMessageType, ReceivedMessage, ReferenceUpdate,
-        Response, ServerMessage, Service, SubscriptionAction, SubscriptionId,
+        Acknowledgement, Authorization, BoatsQuoteUpdate, BoatsTradeUpdate,
+        ConsolidatedLiquidityUpdate, CryptoQuoteUpdate, CryptoTradeUpdate, ForexQuoteUpdate,
+        IexTopsUpdate, IexUpdateKind, Information, MarketData, ProtocolCodec, RawMessage,
+        RawMessageType, ReceivedMessage, ReferenceUpdate, Response, ServerMessage, Service,
+        SubscriptionAction, SubscriptionId,
     },
 };
 
@@ -22,74 +24,98 @@ fn websocket_services_expose_only_the_approved_endpoints_and_codes() {
         Service::Consolidated.endpoint(),
         "wss://api.tiingo.com/equity/intraday"
     );
+    assert_eq!(Service::Crypto.code(), "crypto_data");
+    assert_eq!(Service::Crypto.endpoint(), "wss://api.tiingo.com/crypto");
+    assert_eq!(Service::Forex.code(), "fx");
+    assert_eq!(Service::Forex.endpoint(), "wss://api.tiingo.com/fx");
+    assert_eq!(Service::Boats.code(), "boats");
+    assert_eq!(Service::Boats.endpoint(), "wss://api.tiingo.com/boats");
 }
 
 #[test]
-fn websocket_services_reject_unapproved_thresholds() {
-    for threshold in [0, 5, 6] {
-        ProtocolCodec::new(Service::Iex, threshold).unwrap();
-    }
-    for threshold in [4, 6] {
-        ProtocolCodec::new(Service::Consolidated, threshold).unwrap();
-    }
-
-    for (service, threshold) in [
-        (Service::Iex, 4),
-        (Service::Iex, 7),
-        (Service::Consolidated, 0),
-        (Service::Consolidated, 5),
+fn websocket_services_accept_only_documented_thresholds_and_name_the_valid_ones() {
+    for (service, default, accepted, rejected, listed) in [
+        (
+            Service::Iex,
+            6,
+            &[0, 5, 6][..],
+            &[4, 7][..],
+            "iex; valid levels: 0, 5, 6",
+        ),
+        (
+            Service::Consolidated,
+            6,
+            &[4, 6],
+            &[0, 5],
+            "consolidated; valid levels: 4, 6",
+        ),
+        (
+            Service::Crypto,
+            5,
+            &[2, 5],
+            &[0, 6, 7],
+            "crypto; valid levels: 2, 5",
+        ),
+        (
+            Service::Forex,
+            4,
+            &[4, 5, 6],
+            &[2, 7],
+            "forex; valid levels: 4, 5, 6",
+        ),
+        (
+            Service::Boats,
+            3,
+            &[3],
+            &[0, 5, 6],
+            "boats; valid levels: 3",
+        ),
     ] {
-        assert!(matches!(
-            ProtocolCodec::new(service, threshold),
-            Err(TiingoError::Validation(_))
-        ));
+        assert_eq!(service.default_threshold_level(), default);
+        for threshold in accepted {
+            ProtocolCodec::new(service, *threshold).unwrap();
+        }
+        for threshold in rejected {
+            let Err(error @ TiingoError::Validation(_)) = ProtocolCodec::new(service, *threshold)
+            else {
+                panic!("{service:?} must reject level {threshold}");
+            };
+            assert!(error.to_string().contains(listed), "{error}");
+        }
     }
 }
 
 #[test]
-fn initial_subscribe_serializes_the_exact_vendor_frame() {
-    let codec = ProtocolCodec::new(Service::Iex, 6).unwrap();
-    let frame = codec.initial_subscribe(Authorization::new("<token>"), vec!["spy".to_owned()]);
+fn every_command_serializes_the_threshold_and_tickers_without_a_subscription_id() {
+    let codec = ProtocolCodec::new(Service::Forex, 4).unwrap();
 
-    assert_eq!(
-        serde_json::to_string(&frame).unwrap(),
-        r#"{"eventName":"subscribe","authorization":"<token>","eventData":{"thresholdLevel":6,"tickers":["spy"]}}"#
-    );
-}
-
-#[test]
-fn updates_serialize_the_acknowledged_subscription_id_and_ticker_array() {
-    let codec = ProtocolCodec::new(Service::Iex, 6).unwrap();
-    let authorization = Authorization::new("frame-secret");
-
-    let subscribe = codec.subscription_update(
-        SubscriptionAction::Subscribe,
-        authorization.clone(),
-        SubscriptionId::Number(61),
-        vec!["aapl".to_owned(), "msft".to_owned()],
-    );
-    assert_eq!(
-        serde_json::to_string(&subscribe).unwrap(),
-        r#"{"eventName":"subscribe","authorization":"frame-secret","eventData":{"subscriptionId":61,"tickers":["aapl","msft"]}}"#
-    );
-
-    let unsubscribe = codec.subscription_update(
-        SubscriptionAction::Unsubscribe,
-        authorization,
-        SubscriptionId::String("upstream-61".to_owned()),
-        vec!["msft".to_owned()],
-    );
-    assert_eq!(
-        serde_json::to_string(&unsubscribe).unwrap(),
-        r#"{"eventName":"unsubscribe","authorization":"frame-secret","eventData":{"subscriptionId":"upstream-61","tickers":["msft"]}}"#
-    );
+    for (action, event_name) in [
+        (SubscriptionAction::Subscribe, "subscribe"),
+        (SubscriptionAction::Unsubscribe, "unsubscribe"),
+    ] {
+        let frame = codec.command(
+            action,
+            Authorization::new("<token>"),
+            vec!["eurusd".to_owned(), "gbpusd".to_owned()],
+        );
+        assert_eq!(
+            serde_json::to_string(&frame).unwrap(),
+            format!(
+                r#"{{"eventName":"{event_name}","authorization":"<token>","eventData":{{"thresholdLevel":4,"tickers":["eurusd","gbpusd"]}}}}"#
+            )
+        );
+    }
 }
 
 #[test]
 fn authorization_is_redacted_from_debug_output() {
     let codec = ProtocolCodec::new(Service::Iex, 6).unwrap();
     let authorization = Authorization::new("debug-frame-secret");
-    let frame = codec.initial_subscribe(authorization.clone(), vec!["spy".to_owned()]);
+    let frame = codec.command(
+        SubscriptionAction::Subscribe,
+        authorization.clone(),
+        vec!["spy".to_owned()],
+    );
 
     for rendered in [format!("{authorization:?}"), format!("{frame:?}")] {
         assert!(!rendered.contains("debug-frame-secret"));
@@ -272,18 +298,215 @@ fn decodes_the_exact_consolidated_liquidity_array() {
     );
 }
 
+/// Decode one market message and return only its typed event.
+fn decode_market(service: Service, threshold: u8, payload: &[u8]) -> MarketData {
+    let received = ProtocolCodec::new(service, threshold)
+        .unwrap()
+        .decode(payload, received_at())
+        .unwrap();
+    let ServerMessage::Market(data) = received.message else {
+        panic!("expected a market message");
+    };
+    data
+}
+
 #[test]
-fn decodes_information_with_numeric_and_string_subscription_ids() {
+fn decodes_the_exact_forex_quote_array_at_every_level() {
+    for threshold in [4, 5, 6] {
+        assert_eq!(
+            decode_market(
+                Service::Forex,
+                threshold,
+                br#"{"service":"fx","messageType":"A","data":["Q","gbpusd","2026-12-24T20:45:29.657000+00:00",1000000.0,1.279,1.27904,2000000.0,1.27908]}"#,
+            ),
+            MarketData::ForexQuote(ForexQuoteUpdate {
+                vendor_timestamp: "2026-12-24T20:45:29.657000+00:00".to_owned(),
+                ticker: "gbpusd".to_owned(),
+                bid_size: Some(1_000_000.0),
+                bid_price: Some(1.279),
+                mid_price: Some(1.27904),
+                ask_size: Some(2_000_000.0),
+                ask_price: Some(1.27908),
+            })
+        );
+    }
+}
+
+#[test]
+fn decodes_the_exact_crypto_quote_and_trade_arrays() {
+    assert_eq!(
+        decode_market(
+            Service::Crypto,
+            2,
+            br#"{"service":"crypto_data","messageType":"A","data":["Q","btcusd","2026-12-24T20:45:30.327630+00:00","gdax",0.04760587,48384.76,48384.765,0.00738454,48384.77]}"#,
+        ),
+        MarketData::CryptoQuote(CryptoQuoteUpdate {
+            vendor_timestamp: "2026-12-24T20:45:30.327630+00:00".to_owned(),
+            ticker: "btcusd".to_owned(),
+            exchange: "gdax".to_owned(),
+            bid_size: Some(0.04760587),
+            bid_price: Some(48384.76),
+            mid_price: Some(48384.765),
+            ask_size: Some(0.00738454),
+            ask_price: Some(48384.77),
+        })
+    );
+    for threshold in [2, 5] {
+        assert_eq!(
+            decode_market(
+                Service::Crypto,
+                threshold,
+                br#"{"service":"crypto_data","messageType":"A","data":["T","ethusd","2026-12-24T20:45:30.322201+00:00","gdax",2.02850086,1541.6790628537865]}"#,
+            ),
+            MarketData::CryptoTrade(CryptoTradeUpdate {
+                vendor_timestamp: "2026-12-24T20:45:30.322201+00:00".to_owned(),
+                ticker: "ethusd".to_owned(),
+                exchange: "gdax".to_owned(),
+                last_size: 2.02850086,
+                last_price: 1541.6790628537865,
+            })
+        );
+    }
+}
+
+#[test]
+fn decodes_the_exact_boats_quote_trade_and_break_arrays() {
+    assert_eq!(
+        decode_market(
+            Service::Boats,
+            3,
+            br#"{"service":"boats","messageType":"A","data":["Q","2026-12-23T21:33:45.383129126-05:00",1798079625383129126,"vym",100,81.58,81.585,81.59,300]}"#,
+        ),
+        MarketData::BoatsQuote(BoatsQuoteUpdate {
+            vendor_timestamp: "2026-12-23T21:33:45.383129126-05:00".to_owned(),
+            epoch_nanoseconds: 1798079625383129126,
+            ticker: "vym".to_owned(),
+            bid_size: Some(100),
+            bid_price: Some(81.58),
+            mid_price: Some(81.585),
+            ask_price: Some(81.59),
+            ask_size: Some(300),
+        })
+    );
+    let trade = BoatsTradeUpdate {
+        vendor_timestamp: "2026-12-23T21:33:45.594808294-05:00".to_owned(),
+        epoch_nanoseconds: 1798079625594808294,
+        ticker: "wes".to_owned(),
+        last_price: 50.285,
+        last_size: 200,
+        sale_conditions: ["@", "F", "", "X"].map(str::to_owned),
+    };
+    for (kind, expected) in [
+        ("T", MarketData::BoatsTrade(trade.clone())),
+        ("B", MarketData::BoatsBreak(trade)),
+    ] {
+        let payload = format!(
+            r#"{{"service":"boats","messageType":"A","data":["{kind}","2026-12-23T21:33:45.594808294-05:00",1798079625594808294,"wes",50.285,200,"@","F","","X"]}}"#
+        );
+        assert_eq!(
+            decode_market(Service::Boats, 3, payload.as_bytes()),
+            expected
+        );
+    }
+}
+
+#[test]
+fn decodes_one_sided_books_with_null_quote_fields() {
+    let MarketData::BoatsQuote(boats) = decode_market(
+        Service::Boats,
+        3,
+        br#"{"service":"boats","messageType":"A","data":["Q","2026-12-23T21:33:45-05:00",1,"vym",100,81.58,null,null,null]}"#,
+    ) else {
+        panic!("expected a BOATS quote");
+    };
+    assert_eq!((boats.bid_price, boats.mid_price), (Some(81.58), None));
+    assert_eq!((boats.ask_price, boats.ask_size), (None, None));
+
+    let MarketData::ForexQuote(forex) = decode_market(
+        Service::Forex,
+        4,
+        br#"{"service":"fx","messageType":"A","data":["Q","usdngn","2026-12-24T20:45:29+00:00",null,null,null,1000000.0,1450.5]}"#,
+    ) else {
+        panic!("expected a forex quote");
+    };
+    assert_eq!((forex.bid_price, forex.mid_price), (None, None));
+
+    let MarketData::CryptoQuote(crypto) = decode_market(
+        Service::Crypto,
+        2,
+        br#"{"service":"crypto_data","messageType":"A","data":["Q","btcusd","2026-12-24T20:45:30+00:00","gdax",1,48384,null,null,null]}"#,
+    ) else {
+        panic!("expected a crypto quote");
+    };
+    assert_eq!((crypto.bid_size, crypto.ask_price), (Some(1.0), None));
+}
+
+#[test]
+fn rejects_undocumented_crypto_forex_and_boats_arrays() {
+    for (service, threshold, payloads) in [
+        (
+            Service::Crypto,
+            2,
+            &[
+                br#"{"service":"crypto","messageType":"A","data":["T","ethusd","date","gdax",1.0,2.0]}"#
+                    .as_slice(),
+                br#"{"service":"crypto_data","messageType":"A","data":[]}"#,
+                br#"{"service":"crypto_data","messageType":"A","data":["B","ethusd","date","gdax",1.0,2.0]}"#,
+                br#"{"service":"crypto_data","messageType":"A","data":["T","ethusd","date","gdax",1.0]}"#,
+                br#"{"service":"crypto_data","messageType":"A","data":["T","ethusd","date","gdax",1.0,null]}"#,
+                br#"{"service":"crypto_data","messageType":"A","data":["Q","ethusd","date","gdax",1.0,2.0]}"#,
+                br#"{"service":"crypto_data","messageType":"A","data":["Q","ethusd","date","gdax",1.0,"2.0",2.0,1.0,2.0]}"#,
+            ][..],
+        ),
+        (
+            Service::Forex,
+            4,
+            &[
+                br#"{"service":"fx","messageType":"A","data":["T","eurusd","date",1.0,1.0,1.0,1.0,1.0]}"#
+                    .as_slice(),
+                br#"{"service":"fx","messageType":"A","data":["Q","eurusd","date",1.0,1.0,1.0,1.0]}"#,
+                br#"{"service":"fx","messageType":"A","data":["Q",7,"date",1.0,1.0,1.0,1.0,1.0]}"#,
+            ],
+        ),
+        (
+            Service::Boats,
+            3,
+            &[
+                br#"{"service":"boats","messageType":"A","data":["X","date",1,"spy",1,1.0,1.0,1.0,1]}"#
+                    .as_slice(),
+                br#"{"service":"boats","messageType":"A","data":["Q","date",1,"spy",1,1.0,1.0,1.0]}"#,
+                br#"{"service":"boats","messageType":"A","data":["T","date",1,"spy",1.0,1,"@","F",""]}"#,
+                br#"{"service":"boats","messageType":"A","data":["T","date",1,"spy",1.0,1,"@","F","",4]}"#,
+            ],
+        ),
+    ] {
+        let codec = ProtocolCodec::new(service, threshold).unwrap();
+        for payload in payloads {
+            assert_protocol_error(&codec, payload);
+        }
+    }
+}
+
+#[test]
+fn decodes_information_with_a_subscription_id_or_the_current_tickers() {
     let codec = ProtocolCodec::new(Service::Iex, 6).unwrap();
 
-    for (payload, subscription_id) in [
+    for (payload, acknowledgement) in [
         (
             br#"{"data":{"subscriptionId":61},"response":{"message":"Success","code":200},"messageType":"I"}"#.as_slice(),
-            SubscriptionId::Number(61),
+            Acknowledgement::Subscribed(SubscriptionId::Number(61)),
         ),
         (
             br#"{"data":{"subscriptionId":"upstream-61"},"response":{"message":"Success","code":200},"messageType":"I"}"#.as_slice(),
-            SubscriptionId::String("upstream-61".to_owned()),
+            Acknowledgement::Subscribed(SubscriptionId::String("upstream-61".to_owned())),
+        ),
+        (
+            br#"{"response":{"code":200,"message":"Success"},"data":{"thresholdLevel":"5","tickers":["ethusd","btcusd"]},"messageType":"I"}"#.as_slice(),
+            Acknowledgement::Updated,
+        ),
+        (
+            br#"{"response":{"code":200,"message":"Success"},"data":{"thresholdLevel":"5","tickers":[]},"messageType":"I"}"#.as_slice(),
+            Acknowledgement::Updated,
         ),
     ] {
         assert_eq!(
@@ -291,7 +514,7 @@ fn decodes_information_with_numeric_and_string_subscription_ids() {
             ReceivedMessage {
                 received_at: received_at(),
                 message: ServerMessage::Information(Information {
-                    subscription_id,
+                    acknowledgement,
                     response: Response {
                         code: 200,
                         message: "Success".to_owned(),
@@ -544,6 +767,9 @@ fn rejects_malformed_information_and_heartbeat_fields() {
 
     for payload in [
         br#"{"data":{},"response":{"message":"Success","code":200},"messageType":"I"}"#.as_slice(),
+        br#"{"data":{"thresholdLevel":"6"},"response":{"message":"Success","code":200},"messageType":"I"}"#.as_slice(),
+        br#"{"data":{"tickers":["spy"]},"response":{"message":"Success","code":200},"messageType":"I"}"#.as_slice(),
+        br#"{"data":{"thresholdLevel":"6","tickers":"spy"},"response":{"message":"Success","code":200},"messageType":"I"}"#.as_slice(),
         br#"{"data":{"subscriptionId":-1},"response":{"message":"Success","code":200},"messageType":"I"}"#.as_slice(),
         br#"{"data":{"subscriptionId":1.5},"response":{"message":"Success","code":200},"messageType":"I"}"#.as_slice(),
         br#"{"data":{"subscriptionId":61},"response":{"message":"Success","code":"200"},"messageType":"I"}"#.as_slice(),

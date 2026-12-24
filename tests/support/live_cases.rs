@@ -336,37 +336,49 @@ pub fn classify_market_poll_for_service(
     })
 }
 
-/// Decode a level-six event and require subscribed identity, RFC3339 time, and a finite price.
+/// Decode an event at the service's default level and require subscribed identity, RFC3339 time,
+/// and a finite price.
 pub fn validate_market_event(
     payload: &Value,
     service: Service,
     symbols: &[&str],
 ) -> anyhow::Result<bool> {
-    let codec = ProtocolCodec::new(service, 6)?;
+    let codec = ProtocolCodec::new(service, service.default_threshold_level())?;
     let decoded = codec.decode(&serde_json::to_vec(payload)?, chrono::Utc::now())?;
-    match decoded.message {
+    let (ticker, vendor_timestamp, price) = match decoded.message {
         ServerMessage::Market(
             MarketData::IexReference(reference) | MarketData::ConsolidatedReference(reference),
-        ) => {
-            anyhow::ensure!(
-                symbols
-                    .iter()
-                    .any(|symbol| reference.ticker.eq_ignore_ascii_case(symbol)),
-                "market event ticker does not belong to the subscription"
-            );
-            anyhow::ensure!(
-                chrono::DateTime::parse_from_rfc3339(&reference.vendor_timestamp).is_ok(),
-                "market event timestamp is not RFC3339"
-            );
-            anyhow::ensure!(
-                reference.reference_price.is_finite(),
-                "market event price is not finite"
-            );
-            Ok(true)
+        ) => (
+            reference.ticker,
+            reference.vendor_timestamp,
+            Some(reference.reference_price),
+        ),
+        ServerMessage::Market(MarketData::CryptoTrade(trade)) => {
+            (trade.ticker, trade.vendor_timestamp, Some(trade.last_price))
         }
-        ServerMessage::Heartbeat(_) => Ok(false),
+        ServerMessage::Market(MarketData::ForexQuote(quote)) => (
+            quote.ticker,
+            quote.vendor_timestamp,
+            quote.bid_price.or(quote.ask_price),
+        ),
+        ServerMessage::Heartbeat(_) => return Ok(false),
         _ => anyhow::bail!("bounded poll returned an unexpected message type"),
-    }
+    };
+    anyhow::ensure!(
+        symbols
+            .iter()
+            .any(|symbol| ticker.eq_ignore_ascii_case(symbol)),
+        "market event ticker does not belong to the subscription"
+    );
+    anyhow::ensure!(
+        chrono::DateTime::parse_from_rfc3339(&vendor_timestamp).is_ok(),
+        "market event timestamp is not RFC3339"
+    );
+    anyhow::ensure!(
+        price.is_some_and(f64::is_finite),
+        "market event price is not finite"
+    );
+    Ok(true)
 }
 
 /// Parse an exact calendar date or RFC3339 timestamp without accepting arbitrary suffixes.
@@ -700,11 +712,13 @@ macro_rules! legacy_live_cases {
             live_connection_check => live_connection_check_run : ["check_tiingo_connection"],
             live_consolidated_equity_single_ticker => live_consolidated_equity_single_ticker_run : ["get_equity_realtime_snapshot", "get_equity_intraday_prices"],
             live_consolidated_level_six_single_ticker_websocket => live_consolidated_level_six_single_ticker_websocket_run : ["start_market_data_subscription", "poll_market_data_subscription", "stop_market_data_subscription"],
+            live_crypto_single_pair_websocket => live_crypto_single_pair_websocket_run : ["start_market_data_subscription", "poll_market_data_subscription", "stop_market_data_subscription"],
             live_crypto_top_of_book_single_pair => live_crypto_top_of_book_single_pair_run : ["get_crypto_top_of_book"],
             live_crypto_yield_metrics_single_pool => live_crypto_yield_metrics_single_pool_run : ["get_crypto_yield_metrics"],
             live_distributions_by_ex_date_tiny_filter => live_distributions_by_ex_date_tiny_filter_run : ["get_distributions_by_ex_date"],
             live_forex_metadata_single_pair => live_forex_metadata_single_pair_run : ["get_forex_metadata"],
             live_forex_quotes_single_pair => live_forex_quotes_single_pair_run : ["get_forex_quotes"],
+            live_forex_single_pair_websocket => live_forex_single_pair_websocket_run : ["start_market_data_subscription", "poll_market_data_subscription", "stop_market_data_subscription"],
             live_fund_fees_single_ticker => live_fund_fees_single_ticker_run : ["get_fund_metadata", "get_fund_fee_metrics"],
             live_iex_level_six_single_ticker_websocket => live_iex_level_six_single_ticker_websocket_run : ["start_market_data_subscription", "poll_market_data_subscription", "stop_market_data_subscription"],
             live_news_bulk_files => live_news_bulk_files_run : ["get_news_bulk_files"],
@@ -743,6 +757,8 @@ pub fn live_inventory() -> BTreeMap<String, BTreeSet<String>> {
     for name in [
         "live_mcp_iex_subscription_update_end_to_end",
         "live_mcp_consolidated_subscription_update_end_to_end",
+        "live_mcp_crypto_subscription_update_end_to_end",
+        "live_mcp_forex_subscription_update_end_to_end",
     ] {
         inventory.insert(
             name.to_owned(),

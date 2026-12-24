@@ -270,7 +270,7 @@ async fn stdio_eof_shuts_down_an_active_market_data_worker() -> anyhow::Result<(
         serde_json::json!({
             "eventName": "unsubscribe",
             "authorization": "stdio-ws-secret",
-            "eventData": {"subscriptionId": 71, "tickers": ["AAPL"]}
+            "eventData": {"thresholdLevel": 6, "tickers": ["AAPL"]}
         })
     );
     assert_protocol_only(&stdout);
@@ -309,7 +309,7 @@ async fn stdio_initialization_connection_loss_shuts_down_existing_workers() -> a
         serde_json::json!({
             "eventName": "unsubscribe",
             "authorization": "stdio-init-secret",
-            "eventData": {"subscriptionId": 71, "tickers": ["AAPL"]}
+            "eventData": {"thresholdLevel": 6, "tickers": ["AAPL"]}
         })
     );
     assert_protocol_only(&stdout);
