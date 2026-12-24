@@ -424,6 +424,19 @@ jobs:
             git rebase FETCH_HEAD
           done
 
+  # Prebuilt bundles are listed on the MCP Registry after the release exists.
+  publish-mcp-registry:
+    needs:
+      - plan
+      - host
+    if: ${{ needs.host.result == 'success' && !fromJson(needs.plan.outputs.val).announcement_is_prerelease }}
+    permissions:
+      "contents": "read"
+      "id-token": "write"
+    uses: ./.github/workflows/mcp-registry.yml
+    with:
+      tag: ${{ needs.plan.outputs.tag }}
+
   announce:
     permissions:
       "contents": "write"
