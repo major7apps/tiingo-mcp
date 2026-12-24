@@ -24,6 +24,9 @@ pub const WEBSOCKET_RECONNECT_DELAYS: [Duration; 5] = [
 ];
 pub const IEX_WEBSOCKET_URL: &str = "wss://api.tiingo.com/iex";
 pub const CONSOLIDATED_WEBSOCKET_URL: &str = "wss://api.tiingo.com/equity/intraday";
+pub const CRYPTO_WEBSOCKET_URL: &str = "wss://api.tiingo.com/crypto";
+pub const FOREX_WEBSOCKET_URL: &str = "wss://api.tiingo.com/fx";
+pub const BOATS_WEBSOCKET_URL: &str = "wss://api.tiingo.com/boats";
 
 #[derive(Clone, Debug)]
 pub struct RetryPolicy {

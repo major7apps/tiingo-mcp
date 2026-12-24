@@ -14,7 +14,10 @@ use tiingo_mcp::{
     client::TiingoClient,
     config::{Config, RetryPolicy},
     mcp::{TiingoServer, tools::IntradayPricesArgs},
-    websocket::registry::{MarketDataRegistry, TiingoConnector},
+    websocket::{
+        protocol::Service,
+        registry::{MarketDataRegistry, TiingoConnector},
+    },
 };
 use tokio::net::TcpListener;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
@@ -942,7 +945,7 @@ async fn preserves_legacy_tool_descriptors_and_discovers_additive_typed_tools() 
         .unwrap();
     assert_eq!(
         start.input_schema["properties"]["service"]["enum"],
-        serde_json::json!(["iex", "consolidated"])
+        serde_json::json!(["iex", "consolidated", "crypto", "forex", "boats"])
     );
     assert_eq!(
         start.input_schema["properties"]["confirm_iex_market_data_agreement"]["default"],
@@ -990,14 +993,207 @@ async fn preserves_legacy_tool_descriptors_and_discovers_additive_typed_tools() 
 }
 
 #[tokio::test]
+async fn subscription_tools_describe_their_effects_and_every_parameter() {
+    let upstream = MockServer::start().await;
+    let connection = Connection::new(test_client(&upstream, "test-key")).await;
+    let tools = connection.client.list_tools(None).await.unwrap().tools;
+    for (name, annotations, phrases) in [
+        (
+            "start_market_data_subscription",
+            serde_json::json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "openWorldHint": true
+            }),
+            &[
+                "poll_market_data_subscription",
+                "update_market_data_subscription",
+                "stop_market_data_subscription",
+                "8 subscriptions",
+                "30 minutes",
+                "5 minutes",
+            ][..],
+        ),
+        (
+            "poll_market_data_subscription",
+            serde_json::json!({
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "openWorldHint": true
+            }),
+            &["`stopped`", "`expired`", "`failed`", "`data_gap`", "2,048"],
+        ),
+        (
+            "update_market_data_subscription",
+            serde_json::json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "openWorldHint": true
+            }),
+            &["1 to 100", "`appliedSymbols`"],
+        ),
+        (
+            "stop_market_data_subscription",
+            serde_json::json!({
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            }),
+            &["`stopped`"],
+        ),
+    ] {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        assert_eq!(
+            serde_json::to_value(&tool.annotations).unwrap(),
+            annotations,
+            "{name} annotations"
+        );
+        let description = tool.description.as_deref().unwrap();
+        let words = description.split_whitespace().count();
+        assert!((50..=130).contains(&words), "{name} uses {words} words");
+        for phrase in phrases {
+            assert!(description.contains(phrase), "{name} must mention {phrase}");
+        }
+        for (field, schema) in tool.input_schema["properties"].as_object().unwrap() {
+            assert!(schema["description"].is_string(), "{name} {field}");
+        }
+        let advertised = format!(
+            "{description}{}",
+            serde_json::to_string(&tool.input_schema).unwrap()
+        );
+        assert!(
+            !advertised.contains(['\u{2013}', '\u{2014}', '\u{b7}']),
+            "{name} must use plain punctuation"
+        );
+    }
+    let start = tools
+        .iter()
+        .find(|tool| tool.name == "start_market_data_subscription")
+        .unwrap();
+    let properties = &start.input_schema["properties"];
+    for service in Service::ALL {
+        let name = format!("`{}`", service.name());
+        for field in ["service", "threshold_level"] {
+            let text = properties[field]["description"].as_str().unwrap();
+            assert!(text.contains(&name), "{field} must explain {name}");
+        }
+    }
+    connection.close().await;
+}
+
+#[tokio::test]
+async fn invalid_subscription_levels_list_the_valid_ones_without_connecting() {
+    let upstream = MockServer::start().await;
+    let connection = Connection::with_server(TiingoServer::with_client_and_registry(
+        test_client(&upstream, "mcp-ws-secret"),
+        MarketDataRegistry::with_connector(
+            Some("mcp-ws-secret".into()),
+            TiingoConnector::with_endpoints("ws://127.0.0.1:1", "ws://127.0.0.1:1").unwrap(),
+        ),
+    ))
+    .await;
+    for (service, level, valid) in [
+        ("iex", 4, "0, 5, 6"),
+        ("consolidated", 5, "4, 6"),
+        ("crypto", 6, "2, 5"),
+        ("forex", 2, "4, 5, 6"),
+        ("boats", 5, "3"),
+    ] {
+        let result = connection
+            .client
+            .call_tool(
+                CallToolRequestParams::new("start_market_data_subscription").with_arguments(
+                    arguments(serde_json::json!({
+                        "service": service,
+                        "symbols": ["spy"],
+                        "threshold_level": level
+                    })),
+                ),
+            )
+            .await
+            .unwrap();
+        let error = &result.structured_content.as_ref().unwrap()["error"];
+        assert_eq!(error["kind"], "validation");
+        assert!(
+            error["message"].as_str().unwrap().contains(&format!(
+                "threshold level {level} is not supported for {service}; valid levels: {valid}."
+            )),
+            "{error}"
+        );
+    }
+    connection.close().await;
+}
+
+#[tokio::test]
 async fn websocket_lifecycle_tools_cross_real_rmcp_and_rfc6455_boundaries() {
-    for (service, wire_service) in [("iex", "iex"), ("consolidated", "cons")] {
-        assert_websocket_lifecycle_through_mcp(service, wire_service).await;
+    const EQUITIES: [&str; 3] = ["AAPL", "SPY", "MSFT"];
+    const TIME: &str = "2026-08-25T14:00:00Z";
+    for (service, wire_service, level, symbols, data) in [
+        (
+            "iex",
+            "iex",
+            6,
+            EQUITIES,
+            serde_json::json!([TIME, "aapl", 101.0]),
+        ),
+        (
+            "consolidated",
+            "cons",
+            6,
+            EQUITIES,
+            serde_json::json!([TIME, "aapl", 101.0]),
+        ),
+        (
+            "crypto",
+            "crypto_data",
+            5,
+            ["btcusd", "ethusd", "solusd"],
+            serde_json::json!(["T", "btcusd", TIME, "gdax", 0.5, 48384.77]),
+        ),
+        (
+            "forex",
+            "fx",
+            4,
+            ["eurusd", "gbpusd", "us10yusd"],
+            serde_json::json!(["Q", "eurusd", TIME, 1e6, 1.08, 1.085, 1e6, 1.09]),
+        ),
+        (
+            "boats",
+            "boats",
+            3,
+            ["spy", "uso", "brk-a"],
+            serde_json::json!([
+                "Q",
+                TIME,
+                1_787_752_800_000_000_000_i64,
+                "spy",
+                100,
+                1.0,
+                1.5,
+                2.0,
+                100
+            ]),
+        ),
+    ] {
+        assert_websocket_lifecycle_through_mcp(service, wire_service, level, symbols, data).await;
     }
 }
 
 /// Exercise subscription start, delivery, mutation, and cleanup through real RMCP and RFC6455 boundaries.
-async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_service: &'static str) {
+async fn assert_websocket_lifecycle_through_mcp(
+    service: &'static str,
+    wire_service: &'static str,
+    level: u8,
+    [kept, removed, added]: [&'static str; 3],
+    data: serde_json::Value,
+) {
+    let market_message = serde_json::json!({
+        "messageType": "A",
+        "service": wire_service,
+        "data": data
+    });
+    let server_message = Message::text(market_message.to_string());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("ws://{}", listener.local_addr().unwrap());
     let websocket = tokio::spawn(async move {
@@ -1010,7 +1206,7 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
             serde_json::json!({
                 "eventName": "subscribe",
                 "authorization": "mcp-ws-secret",
-                "eventData": {"thresholdLevel": 6, "tickers": ["AAPL", "SPY"]}
+                "eventData": {"thresholdLevel": level, "tickers": [kept, removed]}
             })
         );
         socket
@@ -1024,21 +1220,8 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
             ))
             .await
             .unwrap();
-        for (timestamp, price) in [
-            ("2026-08-25T14:00:00Z", 101.0),
-            ("2026-08-25T14:00:01Z", 102.0),
-        ] {
-            socket
-                .send(Message::text(
-                    serde_json::json!({
-                        "messageType": "A",
-                        "service": wire_service,
-                        "data": [timestamp, "AAPL", price]
-                    })
-                    .to_string(),
-                ))
-                .await
-                .unwrap();
+        for _ in 0..2 {
+            socket.send(server_message.clone()).await.unwrap();
         }
 
         let remove = socket.next().await.unwrap().unwrap().into_text().unwrap();
@@ -1047,14 +1230,14 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
             serde_json::json!({
                 "eventName": "unsubscribe",
                 "authorization": "mcp-ws-secret",
-                "eventData": {"subscriptionId": 41, "tickers": ["SPY"]}
+                "eventData": {"thresholdLevel": level, "tickers": [removed]}
             })
         );
         socket
             .send(Message::text(
                 serde_json::json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": 42},
+                    "data": {"thresholdLevel": level.to_string(), "tickers": [kept.to_lowercase()]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -1067,14 +1250,14 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
             serde_json::json!({
                 "eventName": "subscribe",
                 "authorization": "mcp-ws-secret",
-                "eventData": {"subscriptionId": 42, "tickers": ["MSFT"]}
+                "eventData": {"thresholdLevel": level, "tickers": [added]}
             })
         );
         socket
             .send(Message::text(
                 serde_json::json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": 43},
+                    "data": {"thresholdLevel": level.to_string(), "tickers": [kept.to_lowercase(), added.to_lowercase()]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -1088,14 +1271,17 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
             serde_json::json!({
                 "eventName": "unsubscribe",
                 "authorization": "mcp-ws-secret",
-                "eventData": {"subscriptionId": 43, "tickers": ["AAPL", "MSFT"]}
+                "eventData": {"thresholdLevel": level, "tickers": [kept, added]}
             })
         );
         let _ = socket.next().await;
     });
 
     let upstream = MockServer::start().await;
-    let connector = TiingoConnector::with_endpoints(endpoint.clone(), endpoint).unwrap();
+    let connector = Service::ALL.into_iter().fold(
+        TiingoConnector::with_endpoints(endpoint.clone(), endpoint.clone()).unwrap(),
+        |connector, service| connector.with_endpoint(service, endpoint.clone()).unwrap(),
+    );
     let registry = MarketDataRegistry::with_connector(Some("mcp-ws-secret".into()), connector);
     let server = TiingoServer::with_client_and_registry(
         test_client(&upstream, "mcp-ws-secret"),
@@ -1109,7 +1295,7 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
             CallToolRequestParams::new("start_market_data_subscription").with_arguments(arguments(
                 serde_json::json!({
                     "service": service,
-                    "symbols": ["aapl", "SPY"]
+                    "symbols": [kept.to_lowercase(), removed.to_uppercase()]
                 }),
             )),
         )
@@ -1144,14 +1330,12 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
     assert_eq!(polled["state"], "active");
     assert_eq!(polled["events"].as_array().unwrap().len(), 1);
     assert_eq!(polled["events"][0]["sequence"], 1);
+    assert_eq!(polled["events"][0]["symbol"], kept.to_lowercase());
     assert_eq!(
-        polled["events"][0]["payload"],
-        serde_json::json!({
-            "messageType": "A",
-            "service": wire_service,
-            "data": ["2026-08-25T14:00:00Z", "AAPL", 101.0]
-        })
+        polled["events"][0]["vendorTimestamp"],
+        "2026-08-25T14:00:00Z"
     );
+    assert_eq!(polled["events"][0]["payload"], market_message);
 
     let updated = connection
         .client
@@ -1159,8 +1343,8 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
             CallToolRequestParams::new("update_market_data_subscription").with_arguments(
                 arguments(serde_json::json!({
                     "subscription_id": subscription_id,
-                    "add_symbols": ["msft"],
-                    "remove_symbols": ["SPY"]
+                    "add_symbols": [added.to_lowercase()],
+                    "remove_symbols": [removed]
                 })),
             ),
         )
@@ -1172,7 +1356,7 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
         serde_json::json!({
             "id": subscription_id,
             "state": "active",
-            "symbols": ["AAPL", "MSFT"]
+            "symbols": [kept, added]
         })
     );
 
@@ -1242,14 +1426,14 @@ async fn partial_websocket_update_error_reports_applied_symbols_across_rmcp() {
             serde_json::json!({
                 "eventName": "unsubscribe",
                 "authorization": "mcp-ws-secret",
-                "eventData": {"subscriptionId": "partial-start", "tickers": ["AAPL"]}
+                "eventData": {"thresholdLevel": 6, "tickers": ["AAPL"]}
             })
         );
         socket
             .send(Message::text(
                 serde_json::json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": "partial-remove"},
+                    "data": {"thresholdLevel": "6", "tickers": ["msft"]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -1263,7 +1447,7 @@ async fn partial_websocket_update_error_reports_applied_symbols_across_rmcp() {
             serde_json::json!({
                 "eventName": "subscribe",
                 "authorization": "mcp-ws-secret",
-                "eventData": {"subscriptionId": "partial-remove", "tickers": ["NVDA"]}
+                "eventData": {"thresholdLevel": 6, "tickers": ["NVDA"]}
             })
         );
         socket.send(Message::Close(None)).await.unwrap();
@@ -1320,7 +1504,7 @@ async fn partial_websocket_update_error_reports_applied_symbols_across_rmcp() {
     assert!(
         !serde_json::to_string(&updated)
             .unwrap()
-            .contains("partial-remove")
+            .contains("partial-start")
     );
 
     websocket.await.unwrap();
@@ -1542,7 +1726,7 @@ async fn cancelling_mcp_poll_leaves_subscription_active_and_stop_cleanup_finishe
         serde_json::json!({
             "eventName": "unsubscribe",
             "authorization": "mcp-ws-secret",
-            "eventData": {"subscriptionId": 91, "tickers": ["AAPL"]}
+            "eventData": {"thresholdLevel": 6, "tickers": ["AAPL"]}
         })
     );
     let stopped = registry.stop(subscription_id).await.unwrap();

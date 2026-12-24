@@ -434,6 +434,9 @@ pub struct SplitsByExDateArgs {
 pub enum MarketDataService {
     Iex,
     Consolidated,
+    Crypto,
+    Forex,
+    Boats,
 }
 
 impl From<MarketDataService> for Service {
@@ -441,6 +444,9 @@ impl From<MarketDataService> for Service {
         match service {
             MarketDataService::Iex => Self::Iex,
             MarketDataService::Consolidated => Self::Consolidated,
+            MarketDataService::Crypto => Self::Crypto,
+            MarketDataService::Forex => Self::Forex,
+            MarketDataService::Boats => Self::Boats,
         }
     }
 }
@@ -448,11 +454,25 @@ impl From<MarketDataService> for Service {
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StartMarketDataSubscriptionArgs {
+    /// Live feed to open. `consolidated` has US stocks and ETFs, 24 hours a day and 5 days a week, and is the right choice for most stock questions. `iex` is only for fields that come from the IEX exchange. `crypto` has trades and quotes from crypto exchanges. `forex` has quotes for currency pairs and metals. `boats` has overnight quotes and trades from the BOATS venue and needs the BOATS Real-time add-on.
     #[schemars(schema_with = "market_data_service_schema")]
     pub service: MarketDataService,
+    /// Symbols to follow, 1 to 100, without repeats. Stocks and ETFs use the ticker, with a hyphen for share classes, such as `AAPL` or `BRK-A`. Crypto and forex use the pair without a separator, such as `btcusd` or `eurusd`. Letter case does not matter. Wildcards are not accepted.
     pub symbols: Vec<String>,
+    /// Kind of updates to receive. It also sets the order of the values in `payload.data`. Omit it for the default level.
+    ///
+    /// `consolidated`: 6 (default) is the reference price, [time, symbol, price]. 4 adds estimated liquidity, [time, symbol, spread, bidSize, bidPrice, referencePrice, askPrice, askSize].
+    ///
+    /// `iex`: 6 (default) is the reference price, [time, symbol, price]. 0 is every IEX update and 5 is filtered quotes and trades; both need an IEX agreement and use [T, Q or B, time, nanoseconds, symbol, bidSize, bidPrice, midPrice, askPrice, askSize, lastPrice, lastSize, halted, afterHours, sweepOrder, oddLot, nmsRule611].
+    ///
+    /// `crypto`: 5 (default) is trades only, [T, symbol, time, exchange, size, price]. 2 also sends quotes, [Q, symbol, time, exchange, bidSize, bidPrice, midPrice, askSize, askPrice].
+    ///
+    /// `forex`: 4 (default) is the FX Interbank feed, 5 is the older legacy feed, and 6 is only for accounts with compliance limits. All use [Q, symbol, time, bidSize, bidPrice, midPrice, askSize, askPrice].
+    ///
+    /// `boats`: 3 (default) is the only level. Quotes are [Q, time, nanoseconds, symbol, bidSize, bidPrice, midPrice, askPrice, askSize]. Trades (T) and trade breaks (B) are [T or B, time, nanoseconds, symbol, price, size, and 4 sale conditions].
     #[serde(default)]
     pub threshold_level: Option<u8>,
+    /// Set it to true only when the user has a market data agreement with IEX. `iex` levels 0 and 5 require it, and nothing else uses it. The default is false.
     #[serde(default)]
     pub confirm_iex_market_data_agreement: bool,
 }
@@ -468,12 +488,16 @@ const fn default_market_data_poll_wait_ms() -> u64 {
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PollMarketDataSubscriptionArgs {
+    /// The `id` that `start_market_data_subscription` returned.
     pub subscription_id: String,
+    /// The `sequence` of the last event that you have processed. The default is 0, which starts at the first event. The number confirms that you have every event up to it, so the server may drop those events when it needs room. If you go back to events that were dropped, a validation error names the oldest `sequence` that is still available.
     #[serde(default)]
     pub after_sequence: u64,
+    /// Most events to return, up to 256. The default is 256. A response also stops at 1 MiB, so it can hold fewer.
     #[serde(default = "default_market_data_poll_limit")]
     #[schemars(range(max = 256))]
     pub limit: usize,
+    /// Longest time to wait for the first event, in milliseconds, up to 5000. The default is 5000. Use 0 to return at once.
     #[serde(default = "default_market_data_poll_wait_ms")]
     #[schemars(range(max = 5000))]
     pub max_wait_ms: u64,
@@ -482,9 +506,12 @@ pub struct PollMarketDataSubscriptionArgs {
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateMarketDataSubscriptionArgs {
+    /// The `id` that `start_market_data_subscription` returned.
     pub subscription_id: String,
+    /// Symbols to add, in the same format as `symbols` in `start_market_data_subscription`, such as `["MSFT"]`. A symbol that is already subscribed gives a validation error. The default is an empty list. Give at least one symbol here or in `remove_symbols`.
     #[serde(default)]
     pub add_symbols: Vec<String>,
+    /// Symbols to remove, in the same format, such as `["AAPL"]`. A symbol that is not subscribed gives a validation error. The default is an empty list.
     #[serde(default)]
     pub remove_symbols: Vec<String>,
 }
@@ -492,6 +519,7 @@ pub struct UpdateMarketDataSubscriptionArgs {
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct StopMarketDataSubscriptionArgs {
+    /// The `id` that `start_market_data_subscription` returned.
     pub subscription_id: String,
 }
 
@@ -500,7 +528,10 @@ fn nullable_integer_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schem
 }
 
 fn market_data_service_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schemars::json_schema!({"enum": ["iex", "consolidated"], "type": "string"})
+    schemars::json_schema!({
+        "enum": ["iex", "consolidated", "crypto", "forex", "boats"],
+        "type": "string"
+    })
 }
 
 fn structured_output_schema() -> Arc<JsonObject> {
@@ -1131,7 +1162,20 @@ impl TiingoServer {
     }
 
     #[rmcp::tool(
-        description = "Start a bounded IEX or consolidated equity market-data subscription.",
+        description = "Open a live subscription to Tiingo price updates and return its `id` and \
+            `state`. Use it to follow prices as they change. For one current price, use \
+            `get_equity_realtime_snapshot`, `get_crypto_quote` or `get_forex_quote`. After the \
+            start, call `poll_market_data_subscription` in a loop to read events, \
+            `update_market_data_subscription` to change the symbols, and \
+            `stop_market_data_subscription` at the end. At most 8 subscriptions can run at once. \
+            A subscription expires 30 minutes after its start, or after 5 minutes without a poll \
+            or an update. Tiingo accepts unknown symbols without an error and never sends data \
+            for them. A feed that your plan does not include gives an entitlement error.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        ),
         output_schema = structured_output_schema()
     )]
     async fn start_market_data_subscription(
@@ -1154,7 +1198,20 @@ impl TiingoServer {
     }
 
     #[rmcp::tool(
-        description = "Poll a bounded market-data subscription by local arrival sequence.",
+        description = "Read the events of a live subscription in arrival order, and wait if there \
+            are none yet. Call it in a loop after `start_market_data_subscription`, with the \
+            `sequence` of the last event you processed as `after_sequence`. The same number \
+            returns the same events again. Each event has the price data in `payload`, and flags \
+            that mark an exact repeat or a time older than an earlier event. An empty list means \
+            that no data arrived, which is normal when a market is closed. Four states are final, \
+            and then you need a new subscription: `stopped`; `expired` after 30 minutes, or 5 \
+            minutes without a call; `data_gap` when more than 2,048 events or 8 MiB were not \
+            confirmed in time; and `failed`, with the reason in `terminalError`.",
+        annotations(
+            read_only_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = structured_output_schema()
     )]
     async fn poll_market_data_subscription(
@@ -1177,7 +1234,20 @@ impl TiingoServer {
     }
 
     #[rmcp::tool(
-        description = "Add or remove symbols on an active market-data subscription.",
+        description = "Add symbols to an active live subscription, remove symbols from it, or do \
+            both, and return its full symbol list. Use it instead of a second \
+            `start_market_data_subscription`, because the event numbers continue and unread \
+            events are kept. The service and level cannot change; for that, stop the \
+            subscription and start a new one. From 1 to 100 symbols must remain after the change. \
+            An invalid request changes nothing. Removals are sent before additions, and Tiingo \
+            must confirm each step within 5 seconds. If only the removals succeed, the error \
+            lists the symbols now in effect in `appliedSymbols`. After such an error, poll the \
+            subscription to see whether its `state` is still `active`.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            open_world_hint = true
+        ),
         output_schema = structured_output_schema()
     )]
     async fn update_market_data_subscription(
@@ -1199,7 +1269,20 @@ impl TiingoServer {
     }
 
     #[rmcp::tool(
-        description = "Stop a market-data subscription and await worker cleanup.",
+        description = "End a live subscription, close its connection to Tiingo, and return its \
+            `id` with the `state` `stopped`. Call it when you no longer need the data, because \
+            only 8 subscriptions can run at once. To change the symbols, use \
+            `update_market_data_subscription` instead. A stopped subscription cannot be started \
+            again. Events that arrived before the stop can still be read with \
+            `poll_market_data_subscription`, but the server forgets the oldest ended \
+            subscriptions as new ones start. It is safe to call it twice, or on a subscription \
+            that already ended by itself.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
         output_schema = structured_output_schema()
     )]
     async fn stop_market_data_subscription(

@@ -5,21 +5,50 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 
 use crate::{
-    config::{CONSOLIDATED_WEBSOCKET_URL, IEX_WEBSOCKET_URL, MAX_WEBSOCKET_MESSAGE_BYTES},
+    config::{
+        BOATS_WEBSOCKET_URL, CONSOLIDATED_WEBSOCKET_URL, CRYPTO_WEBSOCKET_URL, FOREX_WEBSOCKET_URL,
+        IEX_WEBSOCKET_URL, MAX_WEBSOCKET_MESSAGE_BYTES,
+    },
     error::TiingoError,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Service {
     Iex,
     Consolidated,
+    Crypto,
+    Forex,
+    Boats,
 }
 
 impl Service {
+    pub const ALL: [Self; 5] = [
+        Self::Iex,
+        Self::Consolidated,
+        Self::Crypto,
+        Self::Forex,
+        Self::Boats,
+    ];
+
+    /// Return the service code that Tiingo puts in market messages.
     pub const fn code(self) -> &'static str {
         match self {
             Self::Iex => "iex",
             Self::Consolidated => "cons",
+            Self::Crypto => "crypto_data",
+            Self::Forex => "fx",
+            Self::Boats => "boats",
+        }
+    }
+
+    /// Return the name that callers use to select the service.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Iex => "iex",
+            Self::Consolidated => "consolidated",
+            Self::Crypto => "crypto",
+            Self::Forex => "forex",
+            Self::Boats => "boats",
         }
     }
 
@@ -27,13 +56,36 @@ impl Service {
         match self {
             Self::Iex => IEX_WEBSOCKET_URL,
             Self::Consolidated => CONSOLIDATED_WEBSOCKET_URL,
+            Self::Crypto => CRYPTO_WEBSOCKET_URL,
+            Self::Forex => FOREX_WEBSOCKET_URL,
+            Self::Boats => BOATS_WEBSOCKET_URL,
         }
     }
 
-    fn accepts_threshold(self, threshold_level: u8) -> bool {
+    pub const fn default_threshold_level(self) -> u8 {
         match self {
-            Self::Iex => matches!(threshold_level, 0 | 5 | 6),
-            Self::Consolidated => matches!(threshold_level, 4 | 6),
+            Self::Iex | Self::Consolidated => 6,
+            Self::Crypto => 5,
+            Self::Forex => 4,
+            Self::Boats => 3,
+        }
+    }
+
+    /// Use Tiingo's documented lowercase form for the newer feeds and keep equities in uppercase.
+    pub(crate) fn normalize_symbol(self, symbol: &str) -> String {
+        match self {
+            Self::Iex | Self::Consolidated => symbol.to_ascii_uppercase(),
+            Self::Crypto | Self::Forex | Self::Boats => symbol.to_ascii_lowercase(),
+        }
+    }
+
+    const fn threshold_levels(self) -> &'static [u8] {
+        match self {
+            Self::Iex => &[0, 5, 6],
+            Self::Consolidated => &[4, 6],
+            Self::Crypto => &[2, 5],
+            Self::Forex => &[4, 5, 6],
+            Self::Boats => &[3],
         }
     }
 }
@@ -118,7 +170,7 @@ impl fmt::Debug for Authorization {
     }
 }
 
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, Eq, PartialEq)]
 #[serde(untagged)]
 pub enum SubscriptionId {
     Number(u64),
@@ -149,10 +201,13 @@ pub struct ProtocolCodec {
 
 impl ProtocolCodec {
     pub fn new(service: Service, threshold_level: u8) -> Result<Self, TiingoError> {
-        if !service.accepts_threshold(threshold_level) {
+        let levels = service.threshold_levels();
+        if !levels.contains(&threshold_level) {
+            let levels = levels.iter().map(u8::to_string).collect::<Vec<_>>();
             return Err(TiingoError::Validation(format!(
-                "threshold level {threshold_level} is not supported for {} WebSocket data",
-                service.code()
+                "threshold level {threshold_level} is not supported for {}; valid levels: {}",
+                service.name(),
+                levels.join(", ")
             )));
         }
         Ok(Self {
@@ -161,35 +216,21 @@ impl ProtocolCodec {
         })
     }
 
-    pub fn initial_subscribe(
-        &self,
-        authorization: Authorization,
-        tickers: Vec<String>,
-    ) -> SubscriptionCommand {
-        SubscriptionCommand {
-            event_name: SubscriptionAction::Subscribe,
-            authorization,
-            event_data: EventData::Initial(InitialEventData {
-                threshold_level: self.threshold_level,
-                tickers,
-            }),
-        }
-    }
-
-    pub fn subscription_update(
+    /// Build a subscribe or unsubscribe frame. Tiingo applies it to the open connection and closes
+    /// that connection if the frame carries a subscription ID.
+    pub fn command(
         &self,
         action: SubscriptionAction,
         authorization: Authorization,
-        subscription_id: SubscriptionId,
         tickers: Vec<String>,
     ) -> SubscriptionCommand {
         SubscriptionCommand {
             event_name: action,
             authorization,
-            event_data: EventData::Update(UpdateEventData {
-                subscription_id,
+            event_data: EventData {
+                threshold_level: self.threshold_level,
                 tickers,
-            }),
+            },
         }
     }
 
@@ -271,6 +312,9 @@ impl ProtocolCodec {
             (Service::Consolidated, 4) => Ok(MarketData::ConsolidatedLiquidity(
                 parse_consolidated_liquidity(data)?,
             )),
+            (Service::Crypto, _) => parse_crypto(data),
+            (Service::Forex, _) => Ok(MarketData::ForexQuote(parse_forex_quote(data)?)),
+            (Service::Boats, _) => parse_boats(data),
             _ => unreachable!("ProtocolCodec::new validates service thresholds"),
         }
     }
@@ -292,8 +336,16 @@ pub enum ServerMessage {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Information {
-    pub subscription_id: SubscriptionId,
+    pub acknowledgement: Acknowledgement,
     pub response: Response,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Acknowledgement {
+    /// Reply to the first subscribe frame of a connection.
+    Subscribed(SubscriptionId),
+    /// Reply to a later subscribe or unsubscribe frame, which lists the current tickers.
+    Updated,
 }
 
 #[derive(Clone, Eq, PartialEq)]
@@ -341,6 +393,12 @@ pub enum MarketData {
     IexTops(IexTopsUpdate),
     ConsolidatedReference(ReferenceUpdate),
     ConsolidatedLiquidity(ConsolidatedLiquidityUpdate),
+    CryptoQuote(CryptoQuoteUpdate),
+    CryptoTrade(CryptoTradeUpdate),
+    ForexQuote(ForexQuoteUpdate),
+    BoatsQuote(BoatsQuoteUpdate),
+    BoatsTrade(BoatsTradeUpdate),
+    BoatsBreak(BoatsTradeUpdate),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -389,6 +447,60 @@ pub struct ConsolidatedLiquidityUpdate {
     pub liquidity_ask_size: i32,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct CryptoQuoteUpdate {
+    pub vendor_timestamp: String,
+    pub ticker: String,
+    pub exchange: String,
+    pub bid_size: Option<f64>,
+    pub bid_price: Option<f64>,
+    pub mid_price: Option<f64>,
+    pub ask_size: Option<f64>,
+    pub ask_price: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CryptoTradeUpdate {
+    pub vendor_timestamp: String,
+    pub ticker: String,
+    pub exchange: String,
+    pub last_size: f64,
+    pub last_price: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForexQuoteUpdate {
+    pub vendor_timestamp: String,
+    pub ticker: String,
+    pub bid_size: Option<f64>,
+    pub bid_price: Option<f64>,
+    pub mid_price: Option<f64>,
+    pub ask_size: Option<f64>,
+    pub ask_price: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoatsQuoteUpdate {
+    pub vendor_timestamp: String,
+    pub epoch_nanoseconds: i64,
+    pub ticker: String,
+    pub bid_size: Option<i32>,
+    pub bid_price: Option<f64>,
+    pub mid_price: Option<f64>,
+    pub ask_price: Option<f64>,
+    pub ask_size: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoatsTradeUpdate {
+    pub vendor_timestamp: String,
+    pub epoch_nanoseconds: i64,
+    pub ticker: String,
+    pub last_price: f64,
+    pub last_size: i32,
+    pub sale_conditions: [String; 4],
+}
+
 fn parse_reference(data: &[Value]) -> Result<ReferenceUpdate, TiingoError> {
     require_length(data, 3)?;
     Ok(ReferenceUpdate {
@@ -403,14 +515,22 @@ fn parse_information(object: &serde_json::Map<String, Value>) -> Result<Informat
         .get("data")
         .and_then(Value::as_object)
         .ok_or_else(|| protocol_error("information data must be an object"))?;
-    let subscription_id = serde_json::from_value(
-        data.get("subscriptionId")
-            .cloned()
-            .ok_or_else(|| protocol_error("information subscriptionId is required"))?,
-    )
-    .map_err(|_| protocol_error("subscriptionId must be an unsigned integer or string"))?;
+    let acknowledgement =
+        if let Some(subscription_id) = data.get("subscriptionId") {
+            Acknowledgement::Subscribed(serde_json::from_value(subscription_id.clone()).map_err(
+                |_| protocol_error("subscriptionId must be an unsigned integer or string"),
+            )?)
+        } else if data.contains_key("thresholdLevel")
+            && data.get("tickers").is_some_and(Value::is_array)
+        {
+            Acknowledgement::Updated
+        } else {
+            return Err(protocol_error(
+                "information data must have a subscriptionId or the current tickers",
+            ));
+        };
     Ok(Information {
-        subscription_id,
+        acknowledgement,
         response: parse_response(object)?,
     })
 }
@@ -474,6 +594,89 @@ fn parse_consolidated_liquidity(
         reference_price: required_f64(&data[5])?,
         liquidity_ask_price: required_f64(&data[6])?,
         liquidity_ask_size: required_i32(&data[7])?,
+    })
+}
+
+fn parse_crypto(data: &[Value]) -> Result<MarketData, TiingoError> {
+    match data.first().and_then(Value::as_str) {
+        Some("Q") => {
+            require_length(data, 9)?;
+            Ok(MarketData::CryptoQuote(CryptoQuoteUpdate {
+                ticker: required_string(&data[1])?,
+                vendor_timestamp: required_string(&data[2])?,
+                exchange: required_string(&data[3])?,
+                bid_size: optional_f64(&data[4])?,
+                bid_price: optional_f64(&data[5])?,
+                mid_price: optional_f64(&data[6])?,
+                ask_size: optional_f64(&data[7])?,
+                ask_price: optional_f64(&data[8])?,
+            }))
+        }
+        Some("T") => {
+            require_length(data, 6)?;
+            Ok(MarketData::CryptoTrade(CryptoTradeUpdate {
+                ticker: required_string(&data[1])?,
+                vendor_timestamp: required_string(&data[2])?,
+                exchange: required_string(&data[3])?,
+                last_size: required_f64(&data[4])?,
+                last_price: required_f64(&data[5])?,
+            }))
+        }
+        _ => Err(protocol_error("crypto update kind must be Q or T")),
+    }
+}
+
+fn parse_forex_quote(data: &[Value]) -> Result<ForexQuoteUpdate, TiingoError> {
+    require_length(data, 8)?;
+    if data[0] != "Q" {
+        return Err(protocol_error("forex update kind must be Q"));
+    }
+    Ok(ForexQuoteUpdate {
+        ticker: required_string(&data[1])?,
+        vendor_timestamp: required_string(&data[2])?,
+        bid_size: optional_f64(&data[3])?,
+        bid_price: optional_f64(&data[4])?,
+        mid_price: optional_f64(&data[5])?,
+        ask_size: optional_f64(&data[6])?,
+        ask_price: optional_f64(&data[7])?,
+    })
+}
+
+fn parse_boats(data: &[Value]) -> Result<MarketData, TiingoError> {
+    match data.first().and_then(Value::as_str) {
+        Some("Q") => {
+            require_length(data, 9)?;
+            Ok(MarketData::BoatsQuote(BoatsQuoteUpdate {
+                vendor_timestamp: required_string(&data[1])?,
+                epoch_nanoseconds: required_i64(&data[2])?,
+                ticker: required_string(&data[3])?,
+                bid_size: optional_i32(&data[4])?,
+                bid_price: optional_f64(&data[5])?,
+                mid_price: optional_f64(&data[6])?,
+                ask_price: optional_f64(&data[7])?,
+                ask_size: optional_i32(&data[8])?,
+            }))
+        }
+        Some("T") => Ok(MarketData::BoatsTrade(parse_boats_trade(data)?)),
+        Some("B") => Ok(MarketData::BoatsBreak(parse_boats_trade(data)?)),
+        _ => Err(protocol_error("BOATS update kind must be Q, T, or B")),
+    }
+}
+
+fn parse_boats_trade(data: &[Value]) -> Result<BoatsTradeUpdate, TiingoError> {
+    require_length(data, 10)?;
+    Ok(BoatsTradeUpdate {
+        vendor_timestamp: required_string(&data[1])?,
+        epoch_nanoseconds: required_i64(&data[2])?,
+        ticker: required_string(&data[3])?,
+        last_price: required_f64(&data[4])?,
+        last_size: required_i32(&data[5])?,
+        sale_conditions: [
+            required_string(&data[6])?,
+            required_string(&data[7])?,
+            required_string(&data[8])?,
+            required_string(&data[9])?,
+        ],
     })
 }
 
@@ -549,22 +752,8 @@ impl fmt::Debug for SubscriptionCommand {
 }
 
 #[derive(Clone, Debug, Serialize)]
-#[serde(untagged)]
-enum EventData {
-    Initial(InitialEventData),
-    Update(UpdateEventData),
-}
-
-#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct InitialEventData {
+struct EventData {
     threshold_level: u8,
-    tickers: Vec<String>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct UpdateEventData {
-    subscription_id: SubscriptionId,
     tickers: Vec<String>,
 }
