@@ -1,25 +1,29 @@
 {
   "asset_class": "funds",
   "availability": {
-    "as_of": "2026-10-04",
+    "as_of": "2026-12-24",
     "official_sources": [
       "https://www.tiingo.com/documentation/general/overview",
       "https://www.tiingo.com/documentation/mutual-fund-and-etf-fees"
     ],
-    "statement": "Fund-fee data is restricted to enterprise or institutional access; a 403 means this credential is not entitled to the requested capability."
+    "statement": "Tiingo offers fund fee data only to enterprise and institutional customers. Other accounts get an error with kind entitlement (HTTP 403)."
   },
   "common_pitfalls": [
-    "Fund metadata and metrics are both part of the restricted fund-fee capability.",
-    "A valid ticker can still return an entitlement error for the current credential."
+    "Expense ratios are decimals. 0.0014 means 0.14 percent.",
+    "netExpense is what investors pay now. When grossExpense is higher, a waiver lowers the fee, and that waiver can end.",
+    "Both tools belong to the same restricted dataset. If one returns an entitlement error, the other will too.",
+    "Tiingo does not offer fund holdings, ETF net asset values or ETF shares outstanding."
   ],
-  "description": "Mutual-fund and ETF metadata plus current and historical fee metrics.",
-  "ticker_format": "Uppercase mutual-fund or ETF symbol, e.g. VFIAX",
+  "description": "Expense ratios, sales charges and share classes of mutual funds and ETFs.",
+  "ticker_format": "Mutual fund or ETF tickers such as VFINX or SPY.",
   "tools": [
     "get_fund_metadata",
     "get_fund_fee_metrics"
   ],
   "workflows": [
-    "Fetch fund metadata to confirm the identifier and available fee context.",
-    "Use fee metrics for the current and historical fee series after entitlement is confirmed."
+    "Overview: call get_fund_metadata for the fund name, share class, net expense ratio and the other share classes of the same fund.",
+    "Fee history: call get_fund_fee_metrics for one row per prospectus date, with netExpense, grossExpense, managementFee, 12b1, frontLoad, backLoad and feeWaiver.",
+    "Prices: call get_stock_prices. It also covers ETFs and mutual funds. For a mutual fund, close is the net asset value of the day.",
+    "Dividends: read tiingo://guide/corporate-actions."
   ]
 }

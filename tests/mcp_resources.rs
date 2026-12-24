@@ -92,13 +92,16 @@ async fn advertises_and_reads_corrected_legacy_resources() {
         FIXED_URIS,
     );
     assert!(
-        resources
-            .iter()
-            .all(|resource| resource.mime_type.as_deref() == Some("application/json"))
+        resources.iter().all(
+            |resource| resource.mime_type.as_deref() == Some("application/json")
+                && resource.title.is_some()
+        )
     );
     assert_eq!(
         resources[0].description.as_deref(),
-        Some("Server capabilities and source-dated entitlement guidance")
+        Some(
+            "The datasets this server covers, what each one needs from a Tiingo plan, and what each error means"
+        )
     );
 
     let templates = connection
@@ -110,6 +113,7 @@ async fn advertises_and_reads_corrected_legacy_resources() {
     assert_eq!(templates.len(), 1);
     assert_eq!(templates[0].uri_template, "tiingo://guide/{asset_class}");
     assert_eq!(templates[0].mime_type.as_deref(), Some("application/json"));
+    assert_eq!(templates[0].title.as_deref(), Some("Dataset guide"));
 
     let capabilities = connection
         .client
@@ -127,7 +131,7 @@ async fn advertises_and_reads_corrected_legacy_resources() {
         capabilities["tool_count"].as_u64(),
         Some(tools.len() as u64)
     );
-    assert_eq!(capabilities["as_of"], "2026-11-21");
+    assert_eq!(capabilities["as_of"], "2026-12-24");
     let capability_sources = capabilities["official_sources"].as_array().unwrap();
     for source in [
         "https://www.tiingo.com/documentation/general/overview",
@@ -157,14 +161,8 @@ async fn advertises_and_reads_corrected_legacy_resources() {
         assert_eq!(mime_type.as_deref(), Some("application/json"));
         let guide = json_text(&result);
         assert!(guide.is_object(), "{asset_class} must return JSON");
-        assert_eq!(
-            guide["availability"]["as_of"],
-            if matches!(asset_class, "stocks" | "market-data" | "fundamentals") {
-                "2026-11-21"
-            } else {
-                "2026-10-04"
-            }
-        );
+        assert_eq!(guide["asset_class"], asset_class);
+        assert_eq!(guide["availability"]["as_of"], "2026-12-24");
         assert!(
             guide["availability"]["official_sources"]
                 .as_array()
@@ -191,12 +189,6 @@ async fn advertises_and_reads_corrected_legacy_resources() {
                 "{asset_class} must link to its matching Tiingo documentation"
             );
         }
-        if asset_class == "fundamentals" {
-            assert_eq!(
-                guide["common_pitfalls"][0],
-                "Financial statements are reported quarterly and annually; don't expect daily granularity."
-            );
-        }
         if asset_class == "crypto-yield" {
             assert_eq!(
                 guide["availability"]["official_sources"],
@@ -219,16 +211,14 @@ async fn advertises_and_reads_corrected_legacy_resources() {
         .client
         .read_resource(ReadResourceRequestParams::new("tiingo://guide/invalid"))
         .await
-        .unwrap();
-    let ResourceContents::TextResourceContents { mime_type, .. } = &invalid.contents[0] else {
-        panic!("invalid guide response must return text content");
+        .unwrap_err();
+    let ServiceError::McpError(invalid) = invalid else {
+        panic!("an unknown guide must return an MCP error");
     };
-    assert_eq!(mime_type.as_deref(), Some("application/json"));
+    assert_eq!(invalid.code, rmcp::model::ErrorCode::RESOURCE_NOT_FOUND);
     assert_eq!(
-        json_text(&invalid),
-        serde_json::json!({
-            "error": "Invalid asset class 'invalid'. Valid values: corporate-actions, crypto, crypto-yield, forex, funds, fundamentals, market-data, news, search, stocks"
-        })
+        invalid.message,
+        "resource not found. The guides are corporate-actions, crypto, crypto-yield, forex, fundamentals, funds, market-data, news, search, stocks and date-formats"
     );
 
     let missing = connection
@@ -278,13 +268,28 @@ async fn advertises_and_reads_corrected_legacy_resources() {
         "50,000",
         "All fundamentals endpoints available on free tier",
         "BRK.B",
+        "top-of-book price",
+        "supported exchanges",
+        "netIncome",
+        "totalEquity",
     ] {
         assert!(
             !contents.contains(stale_claim),
             "found stale claim: {stale_claim}"
         );
     }
-    assert!(contents.contains("BRK-A"));
+    for fact in [
+        "BRK-A",
+        "get_news returns 100 articles by default and 1,000 at most.",
+        "Tiingo ignores the tags filter",
+        "get_crypto_quote, get_crypto_prices and get_crypto_top_of_book need tickers.",
+        "Forex data has no volume.",
+        "History starts on 2020-01-01.",
+        "Use a start_date at least one month ago",
+        "netinc",
+    ] {
+        assert!(contents.contains(fact), "the guides must state: {fact}");
+    }
 
     connection.close().await;
 }

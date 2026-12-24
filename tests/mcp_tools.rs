@@ -2288,12 +2288,13 @@ async fn rejects_negative_news_pagination_before_contacting_tiingo() {
             .unwrap();
 
         assert_eq!(result.is_error, Some(true));
+        let error = &result.structured_content.unwrap()["error"];
+        assert_eq!(error["kind"], "validation");
         assert!(
-            result.content[0]
-                .as_text()
+            error["message"]
+                .as_str()
                 .unwrap()
-                .text
-                .contains("failed to deserialize parameters")
+                .contains("must be a whole number")
         );
     }
 

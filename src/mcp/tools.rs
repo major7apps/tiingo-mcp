@@ -509,6 +509,16 @@ fn structured_output_schema() -> Arc<JsonObject> {
             "additionalProperties": false,
             "properties": {
                 "data": {},
+                "error": {
+                    "properties": {
+                        "appliedSymbols": {"items": {"type": "string"}, "type": "array"},
+                        "kind": {"type": "string"},
+                        "message": {"type": "string"},
+                        "status_code": {"type": "integer"}
+                    },
+                    "required": ["kind", "message"],
+                    "type": "object"
+                },
                 "meta": {
                     "additionalProperties": false,
                     "properties": {"source": {"type": "string"}},
@@ -516,7 +526,7 @@ fn structured_output_schema() -> Arc<JsonObject> {
                     "type": "object"
                 }
             },
-            "required": ["data", "meta"],
+            "oneOf": [{"required": ["data", "meta"]}, {"required": ["error"]}],
             "type": "object"
         })
         .as_object()
@@ -535,7 +545,7 @@ fn success_result(value: serde_json::Value) -> CallToolResult {
     result
 }
 
-fn error_result(error: TiingoError) -> CallToolResult {
+pub(super) fn error_result(error: TiingoError) -> CallToolResult {
     let payload = error.payload();
     let text = serde_json::to_string_pretty(&payload).expect("error payload serializes");
     let mut result = CallToolResult::error(vec![rmcp::model::ContentBlock::text(text)]);

@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use tiingo_mcp::{
     client::TiingoClient,
     config::{Config, MAX_RESPONSE_BYTES, RetryPolicy},
+    mcp::INSTRUCTIONS,
 };
 use tokio::process::Command;
 use url::Url;
@@ -20,14 +21,102 @@ use wiremock::{
 
 const V1_CONTRACT: &str = include_str!("contract/baseline/v1-mcp.json");
 const CHILD_TIMEOUT: Duration = Duration::from_secs(5);
-const SOURCE_DATE: &str = "2026-08-24";
-const OFFICIAL_SOURCES: [&str; 2] = [
-    "https://www.tiingo.com/documentation/general/overview",
-    "https://api.tiingo.com/documentation/end-of-day",
-];
 const V1_INITIALIZE_INSTRUCTIONS: &str = "Financial data server powered by Tiingo. Provides real-time and historical stock prices, forex rates, crypto data, news, fundamentals, and corporate actions. All date parameters use YYYY-MM-DD format.";
-const RUST_INITIALIZE_INSTRUCTIONS: &str =
-    "Financial data server powered by Tiingo. Dates use YYYY-MM-DD.";
+
+/// Resources rewritten after v1: the URI, a digest of the frozen v1 text and the approved text.
+const RESOURCE_REWRITES: [(&str, u64, &str); 9] = [
+    (
+        "tiingo://capabilities",
+        0xa9395a93d10021ed,
+        include_str!("../src/mcp/data/capabilities.json"),
+    ),
+    (
+        "tiingo://fundamentals/definitions",
+        0xb7291c6080e37613,
+        include_str!("../src/mcp/data/fundamentals-definitions.json"),
+    ),
+    (
+        "tiingo://guide/corporate-actions",
+        0x6af672d2b1a591ed,
+        include_str!("../src/mcp/data/guides/corporate-actions.json"),
+    ),
+    (
+        "tiingo://guide/crypto",
+        0x16d287ec5f2117fb,
+        include_str!("../src/mcp/data/guides/crypto.json"),
+    ),
+    (
+        "tiingo://guide/date-formats",
+        0x35b9d3e4c9ce7c10,
+        include_str!("../src/mcp/data/date-formats.json"),
+    ),
+    (
+        "tiingo://guide/forex",
+        0x8427a01ebbba0c58,
+        include_str!("../src/mcp/data/guides/forex.json"),
+    ),
+    (
+        "tiingo://guide/fundamentals",
+        0xcf2be388717e3540,
+        include_str!("../src/mcp/data/guides/fundamentals.json"),
+    ),
+    (
+        "tiingo://guide/news",
+        0x45ca9a02e5d7f38a,
+        include_str!("../src/mcp/data/guides/news.json"),
+    ),
+    (
+        "tiingo://guide/stocks",
+        0x78b9caef24ac1132,
+        include_str!("../src/mcp/data/guides/stocks.json"),
+    ),
+];
+
+/// Prompts rewritten after v1: the name, the frozen v1 description and a digest of the v1 text.
+const PROMPT_REWRITES: [(&str, &str, u64); 5] = [
+    (
+        "analyze-stock",
+        "Comprehensive single-stock analysis: metadata, prices, fundamentals, and news",
+        0xbe01d8ad67d6a293,
+    ),
+    (
+        "compare-stocks",
+        "Side-by-side comparison of two stocks: prices, fundamentals, and performance",
+        0x49daa287e2580120,
+    ),
+    (
+        "crypto-market-overview",
+        "Crypto market snapshot: current prices, 24h changes, and 7-day trends",
+        0xcb9a9291e803568d,
+    ),
+    (
+        "earnings-report-analysis",
+        "Analyze a stock's earnings report: financials, price reaction, and news sentiment",
+        0xe8b0acf890575515,
+    ),
+    (
+        "forex-pair-analysis",
+        "Currency pair analysis: current rate, historical trend, and volatility",
+        0x8d34ce3c641bd231,
+    ),
+];
+
+const ADDED_PROMPTS: [&str; 7] = [
+    "compare-fund-fees",
+    "crypto-yield-comparison",
+    "dividend-income-review",
+    "find-symbol",
+    "monitor-live-prices",
+    "news-briefing",
+    "watchlist-snapshot",
+];
+
+/// FNV-1a, which is short and gives the same digest with every compiler version.
+fn digest(text: &str) -> u64 {
+    text.bytes().fold(0xcbf29ce484222325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    })
+}
 
 fn child_command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tiingo-mcp"));
@@ -148,8 +237,32 @@ fn canonical_initialize(mut result: Value, expected: bool) -> Value {
             object,
             "instructions",
             Value::String(V1_INITIALIZE_INSTRUCTIONS.to_owned()),
-            Value::String(RUST_INITIALIZE_INSTRUCTIONS.to_owned()),
+            Value::String(INSTRUCTIONS.to_owned()),
         );
+        replace_exact(
+            object,
+            "capabilities",
+            serde_json::json!({
+                "experimental": {},
+                "extensions": {"io.modelcontextprotocol/ui": {}},
+                "logging": {},
+                "prompts": {"listChanged": true},
+                "resources": {"listChanged": true, "subscribe": false},
+                "tools": {"listChanged": true}
+            }),
+            serde_json::json!({"completions": {}, "prompts": {}, "resources": {}, "tools": {}}),
+        );
+        let server_info = object["serverInfo"].as_object_mut().unwrap();
+        for (key, value) in [
+            ("title", "Tiingo Market Data"),
+            (
+                "description",
+                "Stock, fund, forex, crypto, news and company fundamentals data from the Tiingo API",
+            ),
+            ("websiteUrl", "https://github.com/major7apps/tiingo-mcp"),
+        ] {
+            insert_delta(server_info, key, Value::String(value.to_owned()));
+        }
     }
     result
 }
@@ -159,6 +272,16 @@ fn structured_output_schema() -> Value {
         "additionalProperties": false,
         "properties": {
             "data": {},
+            "error": {
+                "properties": {
+                    "appliedSymbols": {"items": {"type": "string"}, "type": "array"},
+                    "kind": {"type": "string"},
+                    "message": {"type": "string"},
+                    "status_code": {"type": "integer"}
+                },
+                "required": ["kind", "message"],
+                "type": "object"
+            },
             "meta": {
                 "additionalProperties": false,
                 "properties": {"source": {"type": "string"}},
@@ -166,7 +289,7 @@ fn structured_output_schema() -> Value {
                 "type": "object"
             }
         },
-        "required": ["data", "meta"],
+        "oneOf": [{"required": ["data", "meta"]}, {"required": ["error"]}],
         "type": "object"
     })
 }
@@ -422,28 +545,46 @@ fn canonical_list(mut items: Vec<Value>, field: &str) -> Vec<Value> {
     items
 }
 
+/// Replace the v1 MIME type and description, and add the title.
+fn describe_resource(resource: &mut Value, old: &str, title: &str, description: &str) {
+    let resource = resource.as_object_mut().unwrap();
+    replace_exact(
+        resource,
+        "mimeType",
+        Value::String("text/plain".to_owned()),
+        Value::String("application/json".to_owned()),
+    );
+    replace_exact(
+        resource,
+        "description",
+        Value::String(old.to_owned()),
+        Value::String(description.to_owned()),
+    );
+    insert_delta(resource, "title", Value::String(title.to_owned()));
+}
+
 fn canonical_resources(mut resources: Vec<Value>, expected: bool) -> Vec<Value> {
     if expected {
         for resource in &mut resources {
-            replace_exact(
-                resource.as_object_mut().unwrap(),
-                "mimeType",
-                Value::String("text/plain".to_owned()),
-                Value::String("application/json".to_owned()),
-            );
-            if resource["uri"] == "tiingo://capabilities" {
-                replace_exact(
-                    resource.as_object_mut().unwrap(),
-                    "description",
-                    Value::String(
-                        "Server capabilities, supported asset classes, rate limits, and plan restrictions"
-                            .to_owned(),
-                    ),
-                    Value::String(
-                        "Server capabilities and source-dated entitlement guidance".to_owned(),
-                    ),
-                );
-            }
+            let (old, title, description) = match resource["uri"].as_str().unwrap() {
+                "tiingo://capabilities" => (
+                    "Server capabilities, supported asset classes, rate limits, and plan restrictions",
+                    "Datasets and access",
+                    "The datasets this server covers, what each one needs from a Tiingo plan, and what each error means",
+                ),
+                "tiingo://fundamentals/definitions" => (
+                    "Curated reference of common fundamental metrics with descriptions and statement types",
+                    "Common fundamental metrics",
+                    "Names and meanings of the most used metrics in financial statements and daily fundamentals",
+                ),
+                "tiingo://guide/date-formats" => (
+                    "Date format, resample frequencies, sort options, and parameter reference for all endpoints",
+                    "Dates and intervals",
+                    "Date format, bar intervals, history limits and sort options for every group of tools",
+                ),
+                uri => panic!("unexpected frozen resource {uri}"),
+            };
+            describe_resource(resource, old, title, description);
         }
     }
     canonical_list(resources, "uri")
@@ -452,734 +593,158 @@ fn canonical_resources(mut resources: Vec<Value>, expected: bool) -> Vec<Value> 
 fn canonical_resource_templates(mut templates: Vec<Value>, expected: bool) -> Vec<Value> {
     if expected {
         for template in &mut templates {
-            replace_exact(
-                template.as_object_mut().unwrap(),
-                "mimeType",
-                Value::String("text/plain".to_owned()),
-                Value::String("application/json".to_owned()),
+            describe_resource(
+                template,
+                "Usage guide for a specific asset class: tools, workflows, ticker formats, and pitfalls",
+                "Dataset guide",
+                "Which tool to use, symbol formats, workflows and common mistakes for one dataset. asset_class is one of: corporate-actions, crypto, crypto-yield, forex, fundamentals, funds, market-data, news, search, stocks",
             );
         }
     }
     canonical_list(templates, "uriTemplate")
 }
 
-fn expected_resource_body(uri: &str, mut body: Value) -> Value {
-    let object = body.as_object_mut().unwrap();
-    match uri {
-        "tiingo://capabilities" => {
-            remove_exact(object, "server_version", serde_json::json!("1.1.0"));
-            replace_exact(
-                object,
-                "tool_count",
-                Value::Number(17.into()),
-                Value::Number(38.into()),
-            );
-            remove_exact(
-                object,
-                "rate_limits",
-                serde_json::json!({"free": "50 req/hr", "power": "5000 req/hr"}),
-            );
-            remove_exact(
-                object,
-                "plan_restrictions",
-                serde_json::json!({
-                    "free_tier": [
-                        "get_stock_metadata",
-                        "get_stock_prices",
-                        "get_realtime_price",
-                        "get_intraday_prices",
-                        "get_forex_quote",
-                        "get_forex_prices",
-                        "get_crypto_quote",
-                        "get_crypto_prices",
-                        "get_crypto_metadata",
-                        "get_news",
-                        "get_fundamentals_definitions",
-                        "get_financial_statements",
-                        "get_daily_fundamentals",
-                        "get_company_meta",
-                        "get_dividend_yield"
-                    ],
-                    "paid_tier_required": ["get_dividends", "get_splits"]
-                }),
-            );
-            insert_delta(object, "as_of", Value::String(SOURCE_DATE.to_owned()));
-            insert_delta(object, "entitlements_change_over_time", Value::Bool(true));
-            insert_delta(
-                object,
-                "official_sources",
-                serde_json::json!(OFFICIAL_SOURCES),
-            );
-        }
-        "tiingo://guide/corporate-actions"
-        | "tiingo://guide/crypto"
-        | "tiingo://guide/forex"
-        | "tiingo://guide/fundamentals"
-        | "tiingo://guide/news"
-        | "tiingo://guide/stocks" => {
-            let old_restriction = match uri {
-                "tiingo://guide/corporate-actions" => {
-                    "get_dividends and get_splits return 403 on free tier; get_dividend_yield is available on free tier."
-                }
-                "tiingo://guide/crypto" | "tiingo://guide/forex" | "tiingo://guide/news" => {
-                    "Available on free tier."
-                }
-                "tiingo://guide/fundamentals" => {
-                    "All fundamentals endpoints available on free tier."
-                }
-                "tiingo://guide/stocks" => "All stock endpoints available on free tier.",
-                _ => unreachable!(),
-            };
-            remove_exact(
-                object,
-                "plan_restrictions",
-                Value::String(old_restriction.to_owned()),
-            );
-            let official_sources = match uri {
-                "tiingo://guide/crypto" => serde_json::json!([
-                    OFFICIAL_SOURCES[0],
-                    "https://www.tiingo.com/documentation/crypto"
-                ]),
-                "tiingo://guide/forex" => serde_json::json!([
-                    OFFICIAL_SOURCES[0],
-                    "https://www.tiingo.com/documentation/forex"
-                ]),
-                "tiingo://guide/fundamentals" => serde_json::json!([
-                    OFFICIAL_SOURCES[0],
-                    "https://www.tiingo.com/documentation/fundamentals"
-                ]),
-                "tiingo://guide/news" => serde_json::json!([
-                    OFFICIAL_SOURCES[0],
-                    "https://www.tiingo.com/documentation/news"
-                ]),
-                _ => serde_json::json!(OFFICIAL_SOURCES),
-            };
-            insert_delta(
-                object,
-                "availability",
-                serde_json::json!({
-                    "as_of": SOURCE_DATE,
-                    "official_sources": official_sources,
-                    "statement": "Access depends on current Tiingo account entitlements; a 403 means this credential is not entitled to the requested capability."
-                }),
-            );
-            if uri == "tiingo://guide/corporate-actions" {
-                let pitfalls = object["common_pitfalls"].as_array_mut().unwrap();
-                assert_eq!(
-                    pitfalls.first(),
-                    Some(&serde_json::json!(
-                        "get_dividends and get_splits require a paid plan -- free tier returns 403."
-                    )),
-                    "frozen corporate-actions entitlement pitfall changed"
-                );
-                pitfalls.remove(0);
-            } else if uri == "tiingo://guide/crypto" {
-                insert_delta(
-                    object,
-                    "current_price_route",
-                    Value::String("/tiingo/crypto/prices".to_owned()),
-                );
-            } else if uri == "tiingo://guide/fundamentals" {
-                let pitfalls = object["common_pitfalls"].as_array_mut().unwrap();
-                assert_eq!(
-                    pitfalls.first(),
-                    Some(&serde_json::json!(
-                        "Financial statements are reported quarterly; don't expect daily granularity."
-                    )),
-                    "frozen fundamentals cadence pitfall changed"
-                );
-                pitfalls[0] = serde_json::json!(
-                    "Financial statements are reported quarterly and annually; don't expect daily granularity."
-                );
-            } else if uri == "tiingo://guide/stocks" {
-                replace_exact(
-                    object,
-                    "ticker_format",
-                    Value::String("Uppercase symbols, e.g. AAPL, MSFT, GOOGL, BRK.B".to_owned()),
-                    Value::String("Uppercase symbols, e.g. AAPL, MSFT, GOOGL, BRK-A".to_owned()),
-                );
-            }
-        }
-        _ => {}
-    }
-    body
-}
-
-/// Verify and remove only the named source-date, access, and additive resource corrections.
-fn remove_task8_resource_delta(uri: &str, mut body: Value) -> Value {
-    let object = body.as_object_mut().unwrap();
-    let entitlement_statement = "Access depends on current Tiingo account entitlements; a 403 means this credential is not entitled to the requested capability.";
-    match uri {
-        "tiingo://capabilities" => {
-            replace_exact(
-                object,
-                "as_of",
-                Value::String("2026-11-21".to_owned()),
-                Value::String(SOURCE_DATE.to_owned()),
-            );
-            replace_exact(
-                object,
-                "asset_classes",
-                serde_json::json!({
-                    "corporate_actions": {
-                        "data_types": ["dividends", "distribution_yield", "splits", "batch_ex_date"],
-                        "description": "Per-ticker and cross-ticker distributions and splits"
-                    },
-                    "crypto": {
-                        "data_types": ["realtime_quote", "historical_prices", "metadata"],
-                        "description": "Cryptocurrencies across exchanges"
-                    },
-                    "crypto_yield": {
-                        "data_types": ["platforms", "pools", "latest_ticks", "historical_metrics"],
-                        "description": "Crypto lending platform and pool metrics"
-                    },
-                    "forex": {
-                        "data_types": ["realtime_quote", "batch_realtime_quotes", "historical_prices"],
-                        "description": "Foreign exchange currency pairs"
-                    },
-                    "funds": {
-                        "data_types": ["metadata", "fee_metrics"],
-                        "description": "Mutual-fund and ETF fee data"
-                    },
-                    "news": {
-                        "data_types": ["article_search"],
-                        "description": "Filterable financial news articles"
-                    },
-                    "stocks": {
-                        "data_types": ["eod_prices", "bulk_eod_refresh", "lifecycle_metadata", "iex_realtime", "iex_intraday", "consolidated_realtime", "boats_overnight", "fundamentals"],
-                        "description": "Equity EOD, intraday, realtime, lifecycle, and company data"
-                    }
-                }),
-                serde_json::json!({
-                    "crypto": {
-                        "data_types": ["realtime_quote", "historical_prices", "metadata"],
-                        "description": "Cryptocurrencies across exchanges"
-                    },
-                    "forex": {
-                        "data_types": ["realtime_quote", "historical_prices"],
-                        "description": "Foreign exchange currency pairs"
-                    },
-                    "stocks": {
-                        "data_types": ["eod_prices", "intraday_prices", "realtime_quote", "metadata"],
-                        "description": "US and international equities"
-                    }
-                }),
-            );
-            replace_exact(
-                object,
-                "official_sources",
-                serde_json::json!([
-                    "https://www.tiingo.com/documentation/general/overview",
-                    "https://www.tiingo.com/documentation/end-of-day",
-                    "https://www.tiingo.com/kb/article/the-fastest-method-to-ingest-tiingo-end-of-day-stock-api-data/",
-                    "https://www.tiingo.com/documentation/iex",
-                    "https://www.tiingo.com/documentation/equity-realtime-stock-data",
-                    "https://www.tiingo.com/documentation/boats",
-                    "https://www.tiingo.com/documentation/forex",
-                    "https://www.tiingo.com/documentation/crypto",
-                    "https://www.tiingo.com/documentation/crypto-yield",
-                    "https://www.tiingo.com/documentation/news",
-                    "https://www.tiingo.com/documentation/fundamentals",
-                    "https://www.tiingo.com/documentation/mutual-fund-and-etf-fees",
-                    "https://www.tiingo.com/documentation/corporate-actions/dividends",
-                    "https://www.tiingo.com/documentation/corporate-actions/splits",
-                    "https://www.tiingo.com/documentation/utilities/search",
-                    "https://www.tiingo.com/documentation/websockets/iex",
-                    "https://www.tiingo.com/documentation/websockets/equity-realtime-stock-data"
-                ]),
-                serde_json::json!(OFFICIAL_SOURCES),
-            );
-            remove_exact(
-                object,
-                "access",
-                serde_json::json!({
-                    "authentication": "HTTP 401 means Tiingo rejected the credential.",
-                    "authorization": "HTTP 403 or an upstream WebSocket authorization rejection means the credential is not entitled to the requested capability.",
-                    "bulk_usage": "Every live call consumes quota or bandwidth; bulk and all-market operations are not routine live smoke tests.",
-                    "crypto_yield": "Plan and entitlement dependent.",
-                    "fund_fees": "Enterprise or institutional access.",
-                    "fundamentals_and_corporate_actions": "Entitlement dependent.",
-                    "search": "Early beta; response fields can change.",
-                    "ticker_lifecycle_metadata": "Vendor-supplied and availability dependent."
-                }),
-            );
-            remove_exact(
-                object,
-                "upstream_market_data",
-                serde_json::json!({
-                    "description": "Finite start, poll, update, and stop lifecycle over upstream Tiingo WebSockets; MCP transport remains stdio.",
-                    "services": {
-                        "consolidated": {
-                            "hours": "Sunday 8pm through Friday 8pm ET",
-                            "status": "generally available",
-                            "threshold_levels": [4, 6]
-                        },
-                        "iex": {
-                            "agreement_confirmation_levels": [0, 5],
-                            "default_threshold_level": 6
-                        }
-                    }
-                }),
-            );
-            remove_exact(
-                object,
-                "utilities",
-                serde_json::json!({
-                    "search": {
-                        "data_types": ["asset_search"],
-                        "status": "early beta"
-                    }
-                }),
-            );
-        }
-        "tiingo://guide/corporate-actions" => {
-            replace_exact(
-                object,
-                "availability",
-                serde_json::json!({
-                    "as_of": "2026-10-04",
-                    "official_sources": [
-                        "https://www.tiingo.com/documentation/general/overview",
-                        "https://www.tiingo.com/documentation/corporate-actions/dividends",
-                        "https://www.tiingo.com/documentation/corporate-actions/splits"
-                    ],
-                    "statement": entitlement_statement
-                }),
-                serde_json::json!({
-                    "as_of": SOURCE_DATE,
-                    "official_sources": OFFICIAL_SOURCES,
-                    "statement": entitlement_statement
-                }),
-            );
-            replace_exact(
-                object,
-                "common_pitfalls",
-                serde_json::json!([
-                    "Date params for dividends/splits filter by ex-date, not payment date.",
-                    "Batch ex-date results can include announced future actions, and future splits can be cancelled.",
-                    "ETFs (e.g. SPY, QQQ) have dividend data via get_dividends."
-                ]),
-                serde_json::json!([
-                    "Date params for dividends/splits filter by ex-date, not payment date.",
-                    "ETFs (e.g. SPY, QQQ) have dividend data via get_dividends."
-                ]),
-            );
-            replace_exact(
-                object,
-                "tools",
-                serde_json::json!([
-                    "get_distributions_by_ex_date",
-                    "get_dividends",
-                    "get_dividend_yield",
-                    "get_splits",
-                    "get_splits_by_ex_date"
-                ]),
-                serde_json::json!(["get_dividends", "get_dividend_yield", "get_splits"]),
-            );
-            replace_exact(
-                object,
-                "workflows",
-                serde_json::json!([
-                    "Use get_dividends for historical cash distributions; dates filter by ex-dividend date.",
-                    "Use get_dividend_yield for time-series of yield percentage.",
-                    "Use get_splits for historical split events; dates filter by ex-split date.",
-                    "Use get_distributions_by_ex_date or get_splits_by_ex_date for cross-ticker exact-date queries and future announcements.",
-                    "For dividends and splits, start_date/end_date map to startExDate/endExDate internally.",
-                    "For dividend_yield, start_date/end_date map to startDate/endDate."
-                ]),
-                serde_json::json!([
-                    "Use get_dividends for historical cash distributions; dates filter by ex-dividend date.",
-                    "Use get_dividend_yield for time-series of yield percentage.",
-                    "Use get_splits for historical split events; dates filter by ex-split date.",
-                    "For dividends and splits, start_date/end_date map to startExDate/endExDate internally.",
-                    "For dividend_yield, start_date/end_date map to startDate/endDate."
-                ]),
-            );
-        }
-        "tiingo://guide/crypto" => {
-            replace_exact(
-                object,
-                "availability",
-                serde_json::json!({
-                    "as_of": "2026-10-04",
-                    "official_sources": [OFFICIAL_SOURCES[0], "https://www.tiingo.com/documentation/crypto"],
-                    "statement": entitlement_statement
-                }),
-                serde_json::json!({
-                    "as_of": SOURCE_DATE,
-                    "official_sources": [OFFICIAL_SOURCES[0], "https://www.tiingo.com/documentation/crypto"],
-                    "statement": entitlement_statement
-                }),
-            );
-            replace_exact(
-                object,
-                "common_pitfalls",
-                serde_json::json!([
-                    "Crypto tickers are lowercase (btcusd, not BTCUSD).",
-                    "Crypto trades 24/7 -- no market-hours limitation.",
-                    "get_crypto_quote with no tickers returns a large payload; filter by tickers when possible.",
-                    "The deprecated /tiingo/crypto/top route is not implemented; current quotes use /tiingo/crypto/prices."
-                ]),
-                serde_json::json!([
-                    "Crypto tickers are lowercase (btcusd, not BTCUSD).",
-                    "Crypto trades 24/7 -- no market-hours limitation.",
-                    "get_crypto_quote with no tickers returns a large payload; filter by tickers when possible."
-                ]),
-            );
-            replace_exact(
-                object,
-                "workflows",
-                serde_json::json!([
-                    "Use get_crypto_metadata to discover available tickers and supported exchanges.",
-                    "Use get_crypto_quote for current prices; omit tickers to get all supported cryptos.",
-                    "Use get_crypto_prices for historical OHLCV data at various intraday or daily intervals.",
-                    "Pass comma-separated tickers to get_crypto_prices for multiple assets at once.",
-                    "Use the separate crypto-yield guide for lending platforms, pools, ticks, and metrics."
-                ]),
-                serde_json::json!([
-                    "Use get_crypto_metadata to discover available tickers and supported exchanges.",
-                    "Use get_crypto_quote for current prices; omit tickers to get all supported cryptos.",
-                    "Use get_crypto_prices for historical OHLCV data at various intraday or daily intervals.",
-                    "Pass comma-separated tickers to get_crypto_prices for multiple assets at once."
-                ]),
-            );
-        }
-        "tiingo://guide/forex" => {
-            replace_exact(
-                object,
-                "availability",
-                serde_json::json!({
-                    "as_of": "2026-10-04",
-                    "official_sources": [OFFICIAL_SOURCES[0], "https://www.tiingo.com/documentation/forex"],
-                    "statement": entitlement_statement
-                }),
-                serde_json::json!({
-                    "as_of": SOURCE_DATE,
-                    "official_sources": [OFFICIAL_SOURCES[0], "https://www.tiingo.com/documentation/forex"],
-                    "statement": entitlement_statement
-                }),
-            );
-            replace_exact(
-                object,
-                "tools",
-                serde_json::json!(["get_forex_quote", "get_forex_quotes", "get_forex_prices"]),
-                serde_json::json!(["get_forex_quote", "get_forex_prices"]),
-            );
-            replace_exact(
-                object,
-                "workflows",
-                serde_json::json!([
-                    "Use get_forex_quote for the current top-of-book bid/ask for a pair.",
-                    "Use get_forex_quotes for a bounded batch of one to 100 currency pairs.",
-                    "Use get_forex_prices for historical OHLCV data; supports 1min to 1day resampling."
-                ]),
-                serde_json::json!([
-                    "Use get_forex_quote for the current top-of-book bid/ask for a pair.",
-                    "Use get_forex_prices for historical OHLCV data; supports 1min to 1day resampling."
-                ]),
-            );
-        }
-        "tiingo://guide/fundamentals" => {
-            replace_exact(
-                object,
-                "availability",
-                serde_json::json!({
-                    "as_of": "2026-11-21",
-                    "official_sources": [OFFICIAL_SOURCES[0], "https://www.tiingo.com/documentation/fundamentals"],
-                    "statement": entitlement_statement
-                }),
-                serde_json::json!({
-                    "as_of": SOURCE_DATE,
-                    "official_sources": [OFFICIAL_SOURCES[0], "https://www.tiingo.com/documentation/fundamentals"],
-                    "statement": entitlement_statement
-                }),
-            );
-            replace_exact(
-                object,
-                "common_pitfalls",
-                serde_json::json!([
-                    "Financial statements are reported quarterly and annually; don't expect daily granularity.",
-                    "get_daily_fundamentals returns many rows -- use dates and columns to limit results.",
-                    "get_company_meta accepts comma-separated tickers and optional columns for bounded batch lookups."
-                ]),
-                serde_json::json!([
-                    "Financial statements are reported quarterly and annually; don't expect daily granularity.",
-                    "get_daily_fundamentals returns many rows -- use start_date/end_date to limit results.",
-                    "get_company_meta accepts comma-separated tickers for batch lookups."
-                ]),
-            );
-            replace_exact(
-                object,
-                "workflows",
-                serde_json::json!([
-                    "Call get_fundamentals_definitions once to understand available metrics and their types.",
-                    "Use get_financial_statements for quarterly/annual income, balance sheet, and cash flow data.",
-                    "Use get_daily_fundamentals for time-series of daily metrics like marketCap and P/E ratio; select columns when the full response is unnecessary.",
-                    "Use get_company_meta for sector, industry, country, and SIC code; it supports multiple tickers and selected columns."
-                ]),
-                serde_json::json!([
-                    "Call get_fundamentals_definitions once to understand available metrics and their types.",
-                    "Use get_financial_statements for quarterly/annual income, balance sheet, and cash flow data.",
-                    "Use get_daily_fundamentals for time-series of daily metrics like marketCap and P/E ratio.",
-                    "Use get_company_meta for sector, industry, country, and SIC code; supports multiple tickers."
-                ]),
-            );
-        }
-        "tiingo://guide/news" => {
-            replace_exact(
-                object,
-                "availability",
-                serde_json::json!({
-                    "as_of": "2026-10-04",
-                    "official_sources": [OFFICIAL_SOURCES[0], "https://www.tiingo.com/documentation/news"],
-                    "statement": entitlement_statement
-                }),
-                serde_json::json!({
-                    "as_of": SOURCE_DATE,
-                    "official_sources": [OFFICIAL_SOURCES[0], "https://www.tiingo.com/documentation/news"],
-                    "statement": entitlement_statement
-                }),
-            );
-            replace_exact(
-                object,
-                "common_pitfalls",
-                serde_json::json!([
-                    "Default limit is 10 articles -- increase for broader searches.",
-                    "Omitting tickers returns broad market news, not company-specific.",
-                    "sort_by values are crawlDate and publishedDate (exact case required).",
-                    "Institutional bulk downloads are excluded because their download URLs contain credentials and their payloads are unbounded."
-                ]),
-                serde_json::json!([
-                    "Default limit is 10 articles -- increase for broader searches.",
-                    "Omitting tickers returns broad market news, not company-specific.",
-                    "sort_by values are crawlDate and publishedDate (exact case required)."
-                ]),
-            );
-            replace_exact(
-                object,
-                "workflows",
-                serde_json::json!([
-                    "Filter by tickers to get company-specific news; multiple tickers = OR logic.",
-                    "Filter by tags for topic-based news (e.g. earnings, dividends).",
-                    "Use start_date/end_date to restrict date range; default returns most recent.",
-                    "Paginate with limit and offset for large result sets.",
-                    "Use sort_by='crawlDate' for recency or 'publishedDate' for article publish date.",
-                    "Use the separate search guide to find Tiingo assets by ticker or name; it does not search articles."
-                ]),
-                serde_json::json!([
-                    "Filter by tickers to get company-specific news; multiple tickers = OR logic.",
-                    "Filter by tags for topic-based news (e.g. earnings, dividends).",
-                    "Use start_date/end_date to restrict date range; default returns most recent.",
-                    "Paginate with limit and offset for large result sets.",
-                    "Use sort_by='crawlDate' for recency or 'publishedDate' for article publish date."
-                ]),
-            );
-        }
-        "tiingo://guide/stocks" => {
-            replace_exact(
-                object,
-                "availability",
-                serde_json::json!({
-                    "as_of": "2026-11-21",
-                    "official_sources": [
-                        "https://www.tiingo.com/documentation/general/overview",
-                        "https://www.tiingo.com/documentation/end-of-day",
-                        "https://www.tiingo.com/kb/article/the-fastest-method-to-ingest-tiingo-end-of-day-stock-api-data/",
-                        "https://www.tiingo.com/documentation/iex",
-                        "https://www.tiingo.com/documentation/equity-realtime-stock-data",
-                        "https://www.tiingo.com/documentation/boats"
-                    ],
-                    "statement": entitlement_statement
-                }),
-                serde_json::json!({
-                    "as_of": SOURCE_DATE,
-                    "official_sources": OFFICIAL_SOURCES,
-                    "statement": entitlement_statement
-                }),
-            );
-            replace_exact(
-                object,
-                "common_pitfalls",
-                serde_json::json!([
-                    "Ticker symbols are case-sensitive in the URL -- always uppercase.",
-                    "Intraday data is limited to recent history; check metadata for available date range.",
-                    "get_realtime_price may return stale data outside market hours unless after_hours=True.",
-                    "The vendor-supplied /tiingo/daily/meta route is availability-dependent and requires an explicit columns list.",
-                    "Use 24x5 Consolidated for derived US equity reference prices and liquidity estimates from Sunday 8pm through Friday 8pm ET on all self-serve plans. Overnight bars begin in July 2026. Use BOATS for venue-native overnight data from 8pm to 3:59am ET with the separate BOATS entitlement. At 8pm ET prevClose switches to the current trading day's adjusted official close. Until available, prevClose uses the last trade before 8pm and prevDate is null."
-                ]),
-                serde_json::json!([
-                    "Ticker symbols are case-sensitive in the URL -- always uppercase.",
-                    "Intraday data is limited to recent history; check metadata for available date range.",
-                    "get_realtime_price may return stale data outside market hours unless after_hours=True."
-                ]),
-            );
-            replace_exact(
-                object,
-                "description",
-                Value::String("Equities with EOD and bulk refresh, lifecycle metadata, IEX, consolidated realtime, and BOATS overnight data.".to_owned()),
-                Value::String("US and international equities with EOD historical prices, real-time IEX quotes, and intraday data.".to_owned()),
-            );
-            replace_exact(
-                object,
-                "tools",
-                serde_json::json!([
-                    "get_stock_metadata",
-                    "get_stock_prices",
-                    "get_bulk_eod_prices",
-                    "get_ticker_metadata",
-                    "get_realtime_price",
-                    "get_intraday_prices",
-                    "get_iex_market_snapshot",
-                    "get_equity_realtime_snapshot",
-                    "get_equity_intraday_prices",
-                    "get_boats_snapshot",
-                    "get_boats_prices"
-                ]),
-                serde_json::json!([
-                    "get_stock_metadata",
-                    "get_stock_prices",
-                    "get_realtime_price",
-                    "get_intraday_prices"
-                ]),
-            );
-            replace_exact(
-                object,
-                "workflows",
-                serde_json::json!([
-                    "Fetch metadata first with get_stock_metadata to verify ticker validity and date range.",
-                    "Use get_stock_prices for EOD OHLCV history; supports daily/weekly/monthly/annually resampling.",
-                    "Use get_bulk_eod_prices for daily cache refresh, then reseed ticker history when splitFactor != 1 or divCash > 0.",
-                    "Use get_ticker_metadata only with the lifecycle columns needed for the task.",
-                    "Use get_realtime_price for current IEX top-of-book price during market hours.",
-                    "Use get_intraday_prices for sub-daily IEX data at 1min, 5min, 15min, 30min, or 1hour intervals.",
-                    "Use ticker-filtered consolidated or BOATS tools before considering their large all-market snapshots."
-                ]),
-                serde_json::json!([
-                    "Fetch metadata first with get_stock_metadata to verify ticker validity and date range.",
-                    "Use get_stock_prices for EOD OHLCV history; supports daily/weekly/monthly/annually resampling.",
-                    "Use get_realtime_price for current IEX top-of-book price during market hours.",
-                    "Use get_intraday_prices for sub-daily data at 1min, 5min, 15min, 30min, or 1hour intervals."
-                ]),
-            );
-        }
-        _ => {}
-    }
-    body
-}
-
-/// Verify and remove only the explicitly documented REST guide additions.
-fn remove_rest_control_delta(uri: &str, mut body: Value) -> Value {
-    if uri == "tiingo://guide/stocks" {
+/// Exchange the frozen v1 text for the approved rewrite, which must keep every v1 section and tool.
+fn rewritten_resource_body(uri: &str, frozen: &str) -> Value {
+    let (_, frozen_digest, approved) = RESOURCE_REWRITES
+        .iter()
+        .find(|(rewritten, _, _)| *rewritten == uri)
+        .unwrap_or_else(|| panic!("{uri} has no approved rewrite"));
+    assert_eq!(digest(frozen), *frozen_digest, "frozen {uri} text changed");
+    let frozen: Value = serde_json::from_str(frozen).unwrap();
+    let approved: Value = serde_json::from_str(approved).unwrap();
+    for key in frozen.as_object().unwrap().keys() {
+        // Plan claims went stale, and the server fills in the version and the tool count.
+        let removed = [
+            "plan_restrictions",
+            "rate_limits",
+            "server_version",
+            "tool_count",
+        ];
         assert_eq!(
-            body["common_pitfalls"][0],
-            "Tiingo may return stock tickers in lowercase; compare ticker identities without regard to ASCII case."
+            approved.get(key).is_some(),
+            !removed.contains(&key.as_str()),
+            "{uri} {key} does not match the approved removals"
         );
-        body["common_pitfalls"][0] =
-            serde_json::json!("Ticker symbols are case-sensitive in the URL -- always uppercase.");
     }
-    let controls = match uri {
-        "tiingo://guide/stocks" => {
-            serde_json::json!({"eod": "get_stock_prices accepts columns and sort (a field name, prefixed with - for descending).", "iex_history": "get_intraday_prices accepts after_hours and force_fill; resample_freq accepts positive integer min or hour intervals such as 45min or 4hour.", "snapshots": "get_iex_market_snapshot, get_equity_realtime_snapshot, and get_boats_snapshot accept tickers arrays of 1 to 100 symbols. Supply ticker or tickers, never both; omitting both preserves the all-market request.", "boats_history": "get_boats_prices accepts force_fill. Consolidated and BOATS history accept custom positive integer intervals; existing 1day remains supported."})
-        }
-        "tiingo://guide/fundamentals" => {
-            serde_json::json!({"statements": "as_reported=true requests statements as filed with the SEC, indexed by release date; false or omission uses the latest revisions indexed by fiscal end date. sort accepts date or -date.", "daily": "For statements and daily metrics, pass a Tiingo permaTicker as ticker for delisted or recycled symbols. Daily metrics accept sort by field name with an optional leading - for descending."})
-        }
-        "tiingo://guide/search" => {
-            serde_json::json!({"filters": "exact_ticker_match and include_delisted are optional booleans; limit must be 1 to 100. Omitted controls preserve Tiingo defaults."})
-        }
-        "tiingo://guide/crypto" => {
-            serde_json::json!({"prices": "get_crypto_quote and get_crypto_prices accept exchanges arrays of 1 to 100 identifiers, preserving exchange spelling and order.", "intervals": "Both price tools accept resample_freq as a positive integer followed by min, hour, or day (for example 45min, 4hour, or 2day)."})
-        }
-        "tiingo://guide/forex" => {
-            serde_json::json!({"intervals": "get_forex_prices accepts custom positive integer min or hour intervals; existing 1day remains supported."})
-        }
-        "tiingo://guide/crypto-yield" => {
-            serde_json::json!({"intervals": "get_crypto_yield_metrics accepts resample_freq as a positive integer followed by min, hour, or day."})
-        }
-        _ => return body,
-    };
-    remove_exact(body.as_object_mut().unwrap(), "request_controls", controls);
-    body
+    for tool in frozen["tools"].as_array().into_iter().flatten() {
+        assert!(
+            approved["tools"].as_array().unwrap().contains(tool),
+            "{uri} no longer names {tool}"
+        );
+    }
+    approved
 }
 
 /// Normalize approved resource metadata while retaining unrelated contract fields.
 fn canonical_resource_result(uri: &str, mut result: Value, expected: bool) -> Value {
     normalize_protocol_metadata(result.as_object_mut().unwrap());
     for content in result["contents"].as_array_mut().unwrap() {
-        if expected {
+        let text = content["text"].as_str().unwrap();
+        let body = if expected {
+            let body = rewritten_resource_body(uri, text);
             replace_exact(
                 content.as_object_mut().unwrap(),
                 "mimeType",
                 Value::String("text/plain".to_owned()),
                 Value::String("application/json".to_owned()),
             );
-        }
-        let mut body: Value = serde_json::from_str(content["text"].as_str().unwrap()).unwrap();
-        if expected {
-            body = expected_resource_body(uri, body);
+            body
         } else {
-            body = remove_task8_resource_delta(uri, remove_rest_control_delta(uri, body));
+            let mut body: Value = serde_json::from_str(text).unwrap();
             if uri == "tiingo://capabilities" {
-                let version = body
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("server_version")
-                    .expect("capabilities server_version is present");
+                let body = body.as_object_mut().unwrap();
                 assert!(
-                    version.is_string(),
-                    "capabilities server_version is a string"
+                    body.remove("server_version")
+                        .is_some_and(|version| version.is_string()),
+                    "capabilities must report the server version"
+                );
+                assert!(
+                    body.remove("tool_count")
+                        .is_some_and(|count| count.is_u64()),
+                    "capabilities must report the tool count"
                 );
             }
-        }
+            body
+        };
         content["text"] = body;
     }
     result
 }
 
-fn corrected_prompt_text(name: &str, text: &str) -> String {
-    match name {
-        "analyze-stock" => replace_exact_once(
-            &replace_exact_once(
-                &replace_exact_once(
-                    &replace_exact_once(
-                        &replace_exact_once(
-                            text,
-                            "2. Call get_stock_prices",
-                            "2. Call get_company_meta with tickers=AAPL to retrieve sector and industry.\n3. Call get_stock_prices",
-                        ),
-                        "identify key catalysts, analyst commentary, and market-moving events",
-                        "identify reported catalysts and market-moving events",
-                    ),
-                    "- **Recent Catalysts**: Key news stories or events driving price movement (if news was fetched).",
-                    "- **Recent Catalysts**: Reported news or events if news was fetched; do not infer causes absent evidence.",
-                ),
-                "\n3. Call get_daily_fundamentals",
-                "\n4. Call get_daily_fundamentals",
-            ),
-            "\n4. Call get_news",
-            "\n5. Call get_news",
-        ),
-        "earnings-report-analysis" => replace_exact_once(
-            text,
-            "- **Beat or Miss**: Did the company beat or miss expectations based on trends?",
-            "- **Expectations Context**: Do not label the result a beat or miss unless an article supplies an explicit consensus comparison.",
-        ),
-        "forex-pair-analysis" => replace_exact_once(
-            text,
-            "- **Notable Moves**: Any significant spikes or drops and their likely causes.",
-            "- **Notable Moves**: Identify significant spikes or drops, but state that price history alone cannot establish their cause.",
-        ),
-        _ => text.to_owned(),
+/// Remove the metadata that was rewritten after v1. `tests/mcp_prompts.rs` checks the new text.
+fn canonical_prompts(prompts: Vec<Value>, expected: bool) -> Vec<Value> {
+    let (mut prompts, added): (Vec<_>, Vec<_>) = prompts.into_iter().partition(|prompt| {
+        PROMPT_REWRITES
+            .iter()
+            .any(|(name, _, _)| prompt["name"] == *name)
+    });
+    let mut added = added
+        .iter()
+        .map(|prompt| prompt["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    added.sort_unstable();
+    let approved: &[&str] = if expected { &[] } else { &ADDED_PROMPTS };
+    assert_eq!(added, approved, "prompts were added without approval");
+    for prompt in &mut prompts {
+        let (_, frozen_description, _) = PROMPT_REWRITES
+            .iter()
+            .find(|(name, _, _)| prompt["name"] == *name)
+            .unwrap();
+        let prompt = prompt.as_object_mut().unwrap();
+        let description = prompt.remove("description").unwrap();
+        assert_eq!(
+            description == *frozen_description,
+            expected,
+            "unexpected prompt description {description}"
+        );
+        assert_eq!(prompt.remove("title").is_none(), expected);
+        for argument in prompt["arguments"].as_array_mut().unwrap() {
+            let description = argument.as_object_mut().unwrap().remove("description");
+            let description = description.as_ref().and_then(Value::as_str).unwrap();
+            assert_eq!(
+                description.starts_with("Provide as a JSON string matching the following schema: "),
+                expected,
+                "unexpected argument description {description}"
+            );
+        }
     }
+    canonical_list(prompts, "name")
 }
 
-fn canonical_prompt_result(name: &str, mut result: Value, expected: bool) -> Value {
-    normalize_protocol_metadata(result.as_object_mut().unwrap());
-    if expected {
-        let text = result["messages"][0]["content"]["text"].as_str().unwrap();
-        result["messages"][0]["content"]["text"] = Value::String(corrected_prompt_text(name, text));
-    }
-    result
+/// List the tools that a prompt names.
+fn tools_in(text: &str) -> std::collections::BTreeSet<&str> {
+    text.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .filter(|word| word.starts_with("get_"))
+        .collect()
+}
+
+/// Compare everything but the rewritten text, which must still name every tool of the v1 text.
+fn assert_prompt_result(name: &str, mut actual: Value, mut frozen: Value) {
+    let (_, frozen_description, frozen_digest) = PROMPT_REWRITES
+        .iter()
+        .find(|(rewritten, _, _)| *rewritten == name)
+        .unwrap_or_else(|| panic!("{name} has no approved rewrite"));
+    normalize_protocol_metadata(actual.as_object_mut().unwrap());
+    remove_exact(
+        frozen.as_object_mut().unwrap(),
+        "description",
+        Value::String((*frozen_description).to_owned()),
+    );
+    actual.as_object_mut().unwrap().remove("description");
+    let actual_text = actual["messages"][0]["content"]["text"].take();
+    let frozen_text = frozen["messages"][0]["content"]["text"].take();
+    let frozen_text = frozen_text.as_str().unwrap();
+    assert_eq!(
+        digest(frozen_text),
+        *frozen_digest,
+        "frozen {name} text changed"
+    );
+    assert!(
+        tools_in(actual_text.as_str().unwrap()).is_superset(&tools_in(frozen_text)),
+        "{name} no longer names every v1 tool"
+    );
+    assert_eq!(actual, frozen, "{name} result drifted");
 }
 
 fn prompt_requests() -> [(String, Map<String, Value>); 5] {
@@ -1214,7 +779,7 @@ async fn child_process_contract() -> anyhow::Result<()> {
     assert_eq!(client.list_all_tools().await?.len(), 38);
     assert_eq!(client.list_all_resources().await?.len(), 3);
     assert_eq!(client.list_all_resource_templates().await?.len(), 1);
-    assert_eq!(client.list_all_prompts().await?.len(), 5);
+    assert_eq!(client.list_all_prompts().await?.len(), 12);
 
     let expected_initialize = canonical_initialize(baseline["initialize"].clone(), true);
     let actual_initialize =
@@ -1257,8 +822,8 @@ async fn child_process_contract() -> anyhow::Result<()> {
         .unwrap()
         .clone();
     assert_eq!(
-        canonical_list(actual_prompts, "name"),
-        canonical_list(baseline["prompts"].as_array().unwrap().clone(), "name"),
+        canonical_prompts(actual_prompts, false),
+        canonical_prompts(baseline["prompts"].as_array().unwrap().clone(), true),
         "prompt discovery drifted"
     );
 
@@ -1281,11 +846,7 @@ async fn child_process_contract() -> anyhow::Result<()> {
                 .get_prompt(GetPromptRequestParams::new(&name).with_arguments(request_arguments))
                 .await?,
         )?;
-        assert_eq!(
-            canonical_prompt_result(&name, actual, false),
-            canonical_prompt_result(&name, baseline["prompt_results"][&name].clone(), true),
-            "{name} result drifted"
-        );
+        assert_prompt_result(&name, actual, baseline["prompt_results"][&name].clone());
     }
 
     let missing_key = client
@@ -1394,8 +955,7 @@ fn approved_resource_discovery_delta_rejects_mutated_frozen_source() {
     });
 
     let mut resources = baseline["resources"].as_array().unwrap().clone();
-    resources[0]["description"] =
-        Value::String("Server capabilities and source-dated entitlement guidance".to_owned());
+    resources[0]["description"] = Value::String("mutated".to_owned());
     assert_transform_rejects("capabilities description", move || {
         canonical_resources(resources, true);
     });
@@ -1427,15 +987,6 @@ fn approved_output_schema_delta_rejects_a_mutated_frozen_source() {
     );
 }
 
-fn frozen_resource_body(baseline: &Value, uri: &str) -> Value {
-    serde_json::from_str(
-        baseline["resource_contents"][uri][0]["text"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap()
-}
-
 fn assert_transform_rejects(label: &str, transform: impl FnOnce() + std::panic::UnwindSafe) {
     assert!(
         std::panic::catch_unwind(transform).is_err(),
@@ -1447,11 +998,16 @@ fn assert_transform_rejects(label: &str, transform: impl FnOnce() + std::panic::
 fn every_approved_delta_rejects_mutated_frozen_values() {
     let baseline: Value = serde_json::from_str(V1_CONTRACT).unwrap();
 
-    let mut initialize = baseline["initialize"].clone();
-    initialize["instructions"] = Value::String(RUST_INITIALIZE_INSTRUCTIONS.to_owned());
-    assert_transform_rejects("initialize instructions", move || {
-        canonical_initialize(initialize, true);
-    });
+    for (key, value) in [
+        ("instructions", Value::String(INSTRUCTIONS.to_owned())),
+        ("capabilities", serde_json::json!({"tools": {}})),
+    ] {
+        let mut initialize = baseline["initialize"].clone();
+        initialize[key] = value;
+        assert_transform_rejects(key, move || {
+            canonical_initialize(initialize, true);
+        });
+    }
 
     let mut tools = baseline["tools"].as_array().unwrap().clone();
     let crypto = tools
@@ -1468,101 +1024,29 @@ fn every_approved_delta_rejects_mutated_frozen_values() {
         canonical_tools(tools, true);
     });
 
-    for key in [
-        "server_version",
-        "tool_count",
-        "rate_limits",
-        "plan_restrictions",
-        "as_of",
-        "entitlements_change_over_time",
-        "official_sources",
-    ] {
-        let mut body = frozen_resource_body(&baseline, "tiingo://capabilities");
-        body[key] = Value::String("mutated".to_owned());
-        assert_transform_rejects(key, move || {
-            expected_resource_body("tiingo://capabilities", body);
-        });
-    }
-
-    for uri in [
-        "tiingo://guide/corporate-actions",
-        "tiingo://guide/crypto",
-        "tiingo://guide/forex",
-        "tiingo://guide/fundamentals",
-        "tiingo://guide/news",
-        "tiingo://guide/stocks",
-    ] {
-        let mut body = frozen_resource_body(&baseline, uri);
-        body["plan_restrictions"] = Value::String("mutated".to_owned());
+    for (uri, _, _) in RESOURCE_REWRITES {
+        let mut contents =
+            serde_json::json!({"contents": baseline["resource_contents"][uri].clone()});
+        let text = contents["contents"][0]["text"].as_str().unwrap();
+        contents["contents"][0]["text"] = Value::String(format!("{text} "));
         assert_transform_rejects(uri, move || {
-            expected_resource_body(uri, body);
+            canonical_resource_result(uri, contents, true);
         });
     }
 
-    let mut corporate = frozen_resource_body(&baseline, "tiingo://guide/corporate-actions");
-    corporate["common_pitfalls"][0] = Value::String("mutated".to_owned());
-    assert_transform_rejects("corporate-actions pitfall", move || {
-        expected_resource_body("tiingo://guide/corporate-actions", corporate);
+    let mut prompts = baseline["prompts"].as_array().unwrap().clone();
+    prompts[0]["arguments"][0]["description"] = Value::String("mutated".to_owned());
+    assert_transform_rejects("prompt argument", move || {
+        canonical_prompts(prompts, true);
     });
 
-    let mut crypto = frozen_resource_body(&baseline, "tiingo://guide/crypto");
-    crypto["current_price_route"] = Value::String("/mutated".to_owned());
-    assert_transform_rejects("crypto current route", move || {
-        expected_resource_body("tiingo://guide/crypto", crypto);
-    });
-
-    let mut fundamentals = frozen_resource_body(&baseline, "tiingo://guide/fundamentals");
-    fundamentals["common_pitfalls"][0] = Value::String("mutated".to_owned());
-    assert_transform_rejects("fundamentals cadence", move || {
-        expected_resource_body("tiingo://guide/fundamentals", fundamentals);
-    });
-
-    let mut stocks = frozen_resource_body(&baseline, "tiingo://guide/stocks");
-    stocks["ticker_format"] = Value::String("mutated".to_owned());
-    assert_transform_rejects("stock symbology", move || {
-        expected_resource_body("tiingo://guide/stocks", stocks);
-    });
-
-    let mut guide = frozen_resource_body(&baseline, "tiingo://guide/news");
-    guide["availability"] = serde_json::json!({"mutated": true});
-    assert_transform_rejects("availability source metadata", move || {
-        expected_resource_body("tiingo://guide/news", guide);
-    });
-
-    for (name, old, replacement) in [
-        (
-            "analyze-stock",
-            "identify key catalysts, analyst commentary, and market-moving events",
-            "identify mutated catalysts",
-        ),
-        (
-            "earnings-report-analysis",
-            "- **Beat or Miss**: Did the company beat or miss expectations based on trends?",
-            "- **Mutated**",
-        ),
-        (
-            "forex-pair-analysis",
-            "- **Notable Moves**: Any significant spikes or drops and their likely causes.",
-            "- **Mutated**",
-        ),
-    ] {
-        let text = baseline["prompt_results"][name]["messages"][0]["content"]["text"]
-            .as_str()
-            .unwrap()
-            .replace(old, replacement);
+    for (name, _, _) in PROMPT_REWRITES {
+        let frozen = baseline["prompt_results"][name].clone();
+        let mut mutated = frozen.clone();
+        let text = mutated["messages"][0]["content"]["text"].as_str().unwrap();
+        mutated["messages"][0]["content"]["text"] = Value::String(format!("{text} "));
         assert_transform_rejects(name, move || {
-            corrected_prompt_text(name, &text);
+            assert_prompt_result(name, frozen, mutated);
         });
     }
-
-    let text = baseline["prompt_results"]["analyze-stock"]["messages"][0]["content"]["text"]
-        .as_str()
-        .unwrap()
-        .replace(
-            "- **Recent Catalysts**: Key news stories or events driving price movement (if news was fetched).",
-            "- **Recent Catalysts**: Mutated.",
-        );
-    assert_transform_rejects("analyze-stock evidence qualification", move || {
-        corrected_prompt_text("analyze-stock", &text);
-    });
 }

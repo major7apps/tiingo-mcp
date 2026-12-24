@@ -1,20 +1,29 @@
 {
   "asset_class": "fundamentals",
   "availability": {
-    "as_of": "2026-11-21",
+    "as_of": "2026-12-24",
     "official_sources": [
       "https://www.tiingo.com/documentation/general/overview",
       "https://www.tiingo.com/documentation/fundamentals"
     ],
-    "statement": "Access depends on current Tiingo account entitlements; a 403 means this credential is not entitled to the requested capability."
+    "statement": "Fundamentals need a paid add-on to a Power or Commercial plan. The 30 companies of the Dow Jones Industrial Average are open for evaluation, with 3 years of history. An error with kind entitlement (HTTP 403) means that the user's plan does not include the data."
   },
   "common_pitfalls": [
-    "Financial statements are reported quarterly and annually; don't expect daily granularity.",
-    "get_daily_fundamentals returns many rows -- use dates and columns to limit results.",
-    "get_company_meta accepts comma-separated tickers and optional columns for bounded batch lookups."
+    "Statement values are pairs of dataCode and value. Codes are short, such as netinc for net income and ncfo for cash flow from operations.",
+    "quarter 0 is the annual report. 1 to 4 are fiscal quarters, which can differ from calendar quarters.",
+    "By default, statements include later corrections, and the date is the end of the fiscal period. Use as_reported=true for the values and dates of the original filing, for example to test a strategy.",
+    "Tiingo adjusts line items so that quarters and companies can be compared. A value can differ from the company's own filing.",
+    "New filings appear about 12 to 24 hours after the SEC publishes them.",
+    "get_company_meta gives sector and industry. get_stock_metadata gives the exchange and description, and needs no add-on.",
+    "ETFs, funds and foreign companies without SEC filings have no fundamentals. Tiingo has no analyst estimates and no earnings calendar.",
+    "Without dates, statements and daily metrics return the full history."
   ],
-  "description": "Company financial statements, daily fundamental metrics, definitions, and company metadata.",
-  "ticker_format": "Uppercase symbols, e.g. AAPL, MSFT",
+  "description": "Financial statements, daily valuation metrics and company details for US stocks and ADRs that file with the SEC.",
+  "request_controls": {
+    "daily": "get_daily_fundamentals accepts columns, and sort as a field name with an optional leading - for descending order.",
+    "statements": "get_financial_statements accepts as_reported, and sort as date or -date."
+  },
+  "ticker_format": "Ticker symbols such as AAPL. For a delisted company or a reused ticker, pass the permaTicker, such as US000000000038.",
   "tools": [
     "get_fundamentals_definitions",
     "get_financial_statements",
@@ -22,13 +31,9 @@
     "get_company_meta"
   ],
   "workflows": [
-    "Call get_fundamentals_definitions once to understand available metrics and their types.",
-    "Use get_financial_statements for quarterly/annual income, balance sheet, and cash flow data.",
-    "Use get_daily_fundamentals for time-series of daily metrics like marketCap and P/E ratio; select columns when the full response is unnecessary.",
-    "Use get_company_meta for sector, industry, country, and SIC code; it supports multiple tickers and selected columns."
-  ],
-  "request_controls": {
-    "statements": "as_reported=true requests statements as filed with the SEC, indexed by release date; false or omission uses the latest revisions indexed by fiscal end date. sort accepts date or -date.",
-    "daily": "For statements and daily metrics, pass a Tiingo permaTicker as ticker for delisted or recycled symbols. Daily metrics accept sort by field name with an optional leading - for descending."
-  }
+    "Statements: call get_financial_statements with start_date and end_date. Each row has a year, a quarter and the values of the balance sheet, income statement, cash flow statement and overview.",
+    "Valuation over time: call get_daily_fundamentals with start_date for marketCap, enterpriseVal, peRatio, pbRatio and trailingPEG1Y.",
+    "Company details: call get_company_meta with comma-separated tickers for sector, industry, SIC code, location and reporting currency.",
+    "Meaning of a metric: read tiingo://fundamentals/definitions for common ones, or call get_fundamentals_definitions for the full list."
+  ]
 }

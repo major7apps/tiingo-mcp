@@ -8,15 +8,46 @@
       "end_date_maps_to": "endExDate",
       "start_date_maps_to": "startExDate"
     },
-    "note": "Dividends and splits filter by ex-date; dividend_yield filters by calendar date."
+    "note": "Dividends and splits filter by ex-date. Dividend yield filters by the date of the reading."
   },
   "date_format": "YYYY-MM-DD",
+  "date_ranges": "start_date and end_date are both included. Without dates, some tools return only the latest value and others return the full history, so always pass a range.",
+  "history_limits": {
+    "consolidated_and_iex_bars": "At most 10,000 bars in one request.",
+    "crypto": "About 5,000 bars in one request. A longer range keeps the oldest bars.",
+    "crypto_yield": "Readings run about two to three weeks behind.",
+    "dividend_yield": "Readings run about three weeks behind.",
+    "forex": "History starts on 2020-01-01. About 6,900 bars in one request. A longer range keeps the oldest bars.",
+    "news": "About three months. Earlier dates return the oldest articles, not an error."
+  },
   "news_sort_options": [
     "crawlDate",
     "publishedDate"
   ],
   "resample_frequencies": {
+    "boats": [
+      "1min",
+      "5min",
+      "15min",
+      "30min",
+      "1hour"
+    ],
+    "consolidated": [
+      "1min",
+      "5min",
+      "15min",
+      "30min",
+      "1hour"
+    ],
     "crypto": [
+      "1min",
+      "5min",
+      "15min",
+      "30min",
+      "1hour",
+      "1day"
+    ],
+    "crypto_yield": [
       "1min",
       "5min",
       "15min",
@@ -39,11 +70,13 @@
       "30min",
       "1hour"
     ],
+    "note": "These are common values. Every group except stocks_eod accepts any whole number of min or hour, such as 45min or 4hour. Crypto and crypto_yield also accept any number of day.",
     "stocks_eod": [
       "daily",
       "weekly",
       "monthly",
       "annually"
     ]
-  }
+  },
+  "sort_options": "get_stock_prices and get_daily_fundamentals accept a field name, with a leading - for descending order. get_financial_statements accepts date or -date."
 }

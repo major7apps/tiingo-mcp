@@ -1,19 +1,25 @@
 {
   "asset_class": "crypto-yield",
   "availability": {
-    "as_of": "2026-10-04",
+    "as_of": "2026-12-24",
     "official_sources": [
       "https://www.tiingo.com/documentation/crypto-yield"
     ],
-    "statement": "Crypto Yield access is plan and entitlement dependent; a 403 means this credential is not entitled to the requested capability."
+    "statement": "Access to Crypto Yield depends on the user's Tiingo plan. An error with kind entitlement (HTTP 403) means that the user's plan does not include the data."
   },
   "common_pitfalls": [
-    "Pool and platform codes are identifiers, not display names.",
-    "Omitting list filters can return large responses; filter whenever the codes are known.",
-    "Historical metrics require one pool code and support bounded date/resample parameters."
+    "The readings run behind. On 2026-12-24, the newest reading was from 2026-12-06. Give the date of every rate.",
+    "get_crypto_yield_metrics returns an empty list for recent dates. End the range at the date of the latest reading from get_crypto_yield_ticks.",
+    "Rates are decimals. 0.0026 means 0.26 percent.",
+    "Tokens that look alike are different tokens. A bridged token such as dai_e is not dai.",
+    "Without filters, the pool and reading lists are long. Pass platform_codes or pool_codes.",
+    "get_crypto_yield_metrics accepts one pool at a time."
   ],
-  "description": "Crypto lending platforms, pools, latest ticks, and historical pool metrics.",
-  "ticker_format": "Platform and pool codes, e.g. aavev2 and aavev2_usdc",
+  "description": "Supply and borrow rates of on-chain crypto lending pools: platforms, pools, latest readings and history.",
+  "request_controls": {
+    "intervals": "get_crypto_yield_metrics accepts resample_freq as a whole number followed by min, hour or day. The default is 5min."
+  },
+  "ticker_format": "Platform codes such as aavev2, and pool codes such as aavev2_usdc.",
   "tools": [
     "get_crypto_yield_platforms",
     "get_crypto_yield_pools",
@@ -21,11 +27,9 @@
     "get_crypto_yield_metrics"
   ],
   "workflows": [
-    "List platforms first when the relevant platform code is unknown.",
-    "List or filter pools to discover the pool code required by historical metrics.",
-    "Use latest ticks for a bounded current view and one-pool metrics for historical analysis."
-  ],
-  "request_controls": {
-    "intervals": "get_crypto_yield_metrics accepts resample_freq as a positive integer followed by min, hour, or day."
-  }
+    "Step 1: call get_crypto_yield_platforms to see platform codes, names and networks.",
+    "Step 2: call get_crypto_yield_pools with platform_codes to find pool codes. supplyRateDenomination and borrowRateDenomination name the token.",
+    "Step 3: call get_crypto_yield_ticks with pool_codes for the latest reading of each pool.",
+    "Step 4: call get_crypto_yield_metrics with one pool_code, start_date, end_date and resample_freq for history."
+  ]
 }
