@@ -43,7 +43,7 @@ impl IntradayResample {
         self.validate()?;
         if self.as_str().ends_with("day") && self.as_str() != "1day" {
             return Err(TiingoError::Validation(
-                "this market endpoint accepts min or hour intervals; legacy 1day remains supported"
+                "use an interval in min or hour, such as 5min or 1hour; of the day intervals, only 1day for forex works here"
                     .into(),
             ));
         }
@@ -190,6 +190,16 @@ pub struct NewsQuery {
     pub limit: Option<u32>,
     pub offset: Option<u32>,
     pub sort_by: Option<NewsSort>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SupportedTickersQuery {
+    pub exchange: Option<String>,
+    pub asset_type: Option<String>,
+    pub price_currency: Option<String>,
+    pub ticker_prefix: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

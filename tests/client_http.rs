@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use tiingo_mcp::{
     client::TiingoClient,
-    config::{Config, RetryPolicy},
+    config::{Config, MAX_RESPONSE_BYTES, MAX_WEBSOCKET_MESSAGE_BYTES, RetryPolicy},
     error::TiingoError,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,7 +18,7 @@ fn test_config(base_url: Url, api_key: Option<&str>) -> Config {
         base_url,
         request_timeout: Duration::from_secs(1),
         retry: RetryPolicy::test(),
-        max_response_bytes: 8 * 1024 * 1024,
+        max_response_bytes: MAX_RESPONSE_BYTES,
     }
 }
 
@@ -342,10 +342,12 @@ async fn csv_rejects_cross_origin_paths_before_contacting_another_server() {
 }
 
 #[tokio::test]
-async fn csv_rejects_a_response_larger_than_eight_mebibytes() {
+async fn csv_rejects_a_response_larger_than_the_rest_limit() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_string("x".repeat(8 * 1024 * 1024 + 1)))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string("x".repeat(MAX_RESPONSE_BYTES + 1)),
+        )
         .mount(&server)
         .await;
     let client = TiingoClient::new(test_config(
@@ -608,9 +610,9 @@ async fn interrupted_error_body_does_not_expose_a_truncated_api_key() {
 }
 
 #[tokio::test]
-async fn rejects_a_response_larger_than_eight_mebibytes_before_json_decoding() {
+async fn rejects_a_response_larger_than_the_rest_limit_before_json_decoding() {
     let server = MockServer::start().await;
-    let oversized_body = "x".repeat(8 * 1024 * 1024 + 1);
+    let oversized_body = "x".repeat(MAX_RESPONSE_BYTES + 1);
     Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_string(oversized_body))
         .mount(&server)
@@ -628,4 +630,10 @@ async fn rejects_a_response_larger_than_eight_mebibytes_before_json_decoding() {
         .unwrap_err();
 
     assert!(matches!(error, TiingoError::ResponseTooLarge { .. }));
+}
+
+#[test]
+fn rest_and_websocket_size_limits_are_independent() {
+    assert_eq!(MAX_RESPONSE_BYTES, 16 * 1024 * 1024);
+    assert_eq!(MAX_WEBSOCKET_MESSAGE_BYTES, 8 * 1024 * 1024);
 }

@@ -1,28 +1,37 @@
 {
   "asset_class": "search",
   "availability": {
-    "as_of": "2026-10-04",
+    "as_of": "2026-12-24",
     "official_sources": [
       "https://www.tiingo.com/documentation/general/overview",
-      "https://www.tiingo.com/documentation/utilities/search"
+      "https://www.tiingo.com/documentation/utilities/search",
+      "https://www.tiingo.com/documentation/appendix/symbology"
     ],
-    "statement": "Search is an early-beta capability; response fields and availability can change."
+    "statement": "Tiingo describes search as an early beta, so response fields can change. get_supported_tickers reads a public file and needs no API key."
   },
   "common_pitfalls": [
-    "Search finds Tiingo assets by ticker or name; it does not search news articles.",
-    "Queries must be nonblank and no longer than 256 characters.",
-    "Treat beta response fields as vendor-owned rather than a frozen schema."
+    "search_tiingo_assets covers stocks, ETFs and mutual funds only. It does not find crypto pairs, currency pairs or news articles.",
+    "An ISIN or a FIGI sent as query returns an empty list. Use isin for an ISIN. CUSIP search is not available.",
+    "The search returns 10 matches by default and 100 at most. Check name, assetType, countryCode and isActive before you use a match.",
+    "Tickers can be reused by another company after a delisting. permaTicker always stays with the same company."
   ],
-  "description": "Early-beta Tiingo asset search by ticker or name.",
-  "ticker_format": "Nonblank ticker or asset-name query text",
+  "description": "Ways to find the right symbol for a stock, ETF, mutual fund, crypto pair or currency pair.",
+  "request_controls": {
+    "filters": "exact_ticker_match, include_delisted and limit (1 to 100) work with query, not with isin. A query has 1 to 256 characters."
+  },
+  "ticker_format": "A name, a ticker or part of one, or a 12-character ISIN such as US0378331005.",
   "tools": [
-    "search_tiingo_assets"
+    "search_tiingo_assets",
+    "get_supported_tickers",
+    "get_crypto_metadata",
+    "get_forex_metadata"
   ],
   "workflows": [
-    "Search with the narrowest useful ticker/name text.",
-    "Use the returned identifier with the matching asset-family metadata tool."
-  ],
-  "request_controls": {
-    "filters": "exact_ticker_match and include_delisted are optional booleans; limit must be 1 to 100. Omitted controls preserve Tiingo defaults."
-  }
+    "Name or ticker of a stock, ETF or mutual fund: call search_tiingo_assets with query.",
+    "ISIN: call search_tiingo_assets with isin, without query.",
+    "Delisted company: set include_delisted=true. Then use its permaTicker in get_stock_prices, get_financial_statements and get_daily_fundamentals.",
+    "All tickers of an exchange, or all that start with certain letters: call get_supported_tickers with exchange or ticker_prefix.",
+    "Crypto pair: call get_crypto_metadata with likely pairs, such as btcusd.",
+    "Currency pair or metal: call get_forex_metadata and look for the pair in the list."
+  ]
 }

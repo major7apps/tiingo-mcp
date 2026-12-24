@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tiingo_mcp::websocket::protocol::{MarketData, ProtocolCodec, ServerMessage, Service};
 use tiingo_mcp::websocket::registry::{PollResult, SubscriptionStatus, TerminalErrorKind};
 
-// Stable response fields from official Tiingo documentation, reviewed 2026-10-04.
+// Stable response fields from official Tiingo documentation, reviewed 2026-12-24.
 // https://www.tiingo.com/documentation/mutual-fund-and-etf-fees
 // https://www.tiingo.com/documentation/utilities/search
 // https://www.tiingo.com/documentation/crypto-yield
@@ -41,7 +41,25 @@ pub enum ResponseShape {
         price_fields: &'static [&'static str],
     },
     IntradayBar,
+    ConnectionCheck,
+    SupportedTickers {
+        ticker: &'static str,
+    },
 }
+
+/// Shapes shared by the direct-client and stdio live cases.
+pub const FOREX_CATALOG_ROW: ResponseShape = ResponseShape::RequiredRows {
+    identity: Some(("ticker", "eurusd")),
+    strings: &["baseCurrency", "quoteCurrency"],
+    numbers: &[],
+    objects: &[],
+};
+pub const BULK_NEWS_FILE: ResponseShape = ResponseShape::RequiredRows {
+    identity: None,
+    strings: &["filename", "batchType"],
+    numbers: &["id"],
+    objects: &[],
+};
 
 impl ResponseShape {
     /// Require the documented response-family fields and identities before accepting live data.
@@ -172,6 +190,22 @@ impl ResponseShape {
                         })
                     })
             }),
+            Self::ConnectionCheck => value["message"] == "You successfully sent a request",
+            Self::SupportedTickers { ticker } => {
+                value["totalMatches"]
+                    .as_u64()
+                    .is_some_and(|total| total > 0)
+                    && value["tickers"].as_array().is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            row.as_object().is_some_and(|object| {
+                                string_field_is(object, "ticker", ticker)
+                                    && non_empty_string(object, "exchange")
+                                    && non_empty_string(object, "assetType")
+                                    && non_empty_string(object, "priceCurrency")
+                            })
+                        })
+                    })
+            }
         }
     }
 }
@@ -302,37 +336,49 @@ pub fn classify_market_poll_for_service(
     })
 }
 
-/// Decode a level-six event and require subscribed identity, RFC3339 time, and a finite price.
+/// Decode an event at the service's default level and require subscribed identity, RFC3339 time,
+/// and a finite price.
 pub fn validate_market_event(
     payload: &Value,
     service: Service,
     symbols: &[&str],
 ) -> anyhow::Result<bool> {
-    let codec = ProtocolCodec::new(service, 6)?;
+    let codec = ProtocolCodec::new(service, service.default_threshold_level())?;
     let decoded = codec.decode(&serde_json::to_vec(payload)?, chrono::Utc::now())?;
-    match decoded.message {
+    let (ticker, vendor_timestamp, price) = match decoded.message {
         ServerMessage::Market(
             MarketData::IexReference(reference) | MarketData::ConsolidatedReference(reference),
-        ) => {
-            anyhow::ensure!(
-                symbols
-                    .iter()
-                    .any(|symbol| reference.ticker.eq_ignore_ascii_case(symbol)),
-                "market event ticker does not belong to the subscription"
-            );
-            anyhow::ensure!(
-                chrono::DateTime::parse_from_rfc3339(&reference.vendor_timestamp).is_ok(),
-                "market event timestamp is not RFC3339"
-            );
-            anyhow::ensure!(
-                reference.reference_price.is_finite(),
-                "market event price is not finite"
-            );
-            Ok(true)
+        ) => (
+            reference.ticker,
+            reference.vendor_timestamp,
+            Some(reference.reference_price),
+        ),
+        ServerMessage::Market(MarketData::CryptoTrade(trade)) => {
+            (trade.ticker, trade.vendor_timestamp, Some(trade.last_price))
         }
-        ServerMessage::Heartbeat(_) => Ok(false),
+        ServerMessage::Market(MarketData::ForexQuote(quote)) => (
+            quote.ticker,
+            quote.vendor_timestamp,
+            quote.bid_price.or(quote.ask_price),
+        ),
+        ServerMessage::Heartbeat(_) => return Ok(false),
         _ => anyhow::bail!("bounded poll returned an unexpected message type"),
-    }
+    };
+    anyhow::ensure!(
+        symbols
+            .iter()
+            .any(|symbol| ticker.eq_ignore_ascii_case(symbol)),
+        "market event ticker does not belong to the subscription"
+    );
+    anyhow::ensure!(
+        chrono::DateTime::parse_from_rfc3339(&vendor_timestamp).is_ok(),
+        "market event timestamp is not RFC3339"
+    );
+    anyhow::ensure!(
+        price.is_some_and(f64::is_finite),
+        "market event price is not finite"
+    );
+    Ok(true)
 }
 
 /// Parse an exact calendar date or RFC3339 timestamp without accepting arbitrary suffixes.
@@ -432,7 +478,7 @@ pub const REST_CASES: &[RestCase] = &[
     },
     RestCase {
         tool: "get_intraday_prices",
-        arguments_json: r#"{"ticker":"AAPL","start_date":"2024-01-02","end_date":"2024-01-02","resample_freq":"1hour"}"#,
+        arguments_json: r#"{"ticker":"AAPL","start_date":"2024-01-02","end_date":"2024-01-02","resample_freq":"1hour","columns":["open","high","low","close","volume"]}"#,
         shape: ResponseShape::IntradayBar,
     },
     RestCase {
@@ -583,7 +629,7 @@ pub const REST_CASES: &[RestCase] = &[
     },
     RestCase {
         tool: "get_daily_fundamentals",
-        arguments_json: r#"{"ticker":"AAPL","start_date":"2024-01-02","end_date":"2024-01-02","columns":["date","marketCap"]}"#,
+        arguments_json: r#"{"ticker":"AAPL","start_date":"2024-01-02","end_date":"2024-01-02","columns":["marketCap"]}"#,
         shape: ResponseShape::RequiredRows {
             identity: None,
             strings: &["date"],
@@ -631,6 +677,31 @@ pub const REST_CASES: &[RestCase] = &[
         arguments_json: r#"{"ex_date":"2024-06-10"}"#,
         shape: ResponseShape::Split { ticker: "NVDA" },
     },
+    RestCase {
+        tool: "check_tiingo_connection",
+        arguments_json: r#"{}"#,
+        shape: ResponseShape::ConnectionCheck,
+    },
+    RestCase {
+        tool: "get_supported_tickers",
+        arguments_json: r#"{"exchange":"NASDAQ","ticker_prefix":"AAPL"}"#,
+        shape: ResponseShape::SupportedTickers { ticker: "AAPL" },
+    },
+    RestCase {
+        tool: "get_forex_metadata",
+        arguments_json: r#"{"tickers":["eurusd"]}"#,
+        shape: FOREX_CATALOG_ROW,
+    },
+    RestCase {
+        tool: "get_crypto_top_of_book",
+        arguments_json: r#"{"tickers":["btcusd"]}"#,
+        shape: ResponseShape::CryptoQuote { ticker: "btcusd" },
+    },
+    RestCase {
+        tool: "get_news_bulk_files",
+        arguments_json: r#"{}"#,
+        shape: BULK_NEWS_FILE,
+    },
 ];
 
 #[allow(unused_macros)]
@@ -638,16 +709,24 @@ macro_rules! legacy_live_cases {
     ($emit:ident) => {
         $emit! {
             live_boats_single_ticker => live_boats_single_ticker_run : ["get_boats_snapshot", "get_boats_prices"],
+            live_connection_check => live_connection_check_run : ["check_tiingo_connection"],
             live_consolidated_equity_single_ticker => live_consolidated_equity_single_ticker_run : ["get_equity_realtime_snapshot", "get_equity_intraday_prices"],
             live_consolidated_level_six_single_ticker_websocket => live_consolidated_level_six_single_ticker_websocket_run : ["start_market_data_subscription", "poll_market_data_subscription", "stop_market_data_subscription"],
+            live_crypto_single_pair_websocket => live_crypto_single_pair_websocket_run : ["start_market_data_subscription", "poll_market_data_subscription", "stop_market_data_subscription"],
+            live_crypto_top_of_book_single_pair => live_crypto_top_of_book_single_pair_run : ["get_crypto_top_of_book"],
             live_crypto_yield_metrics_single_pool => live_crypto_yield_metrics_single_pool_run : ["get_crypto_yield_metrics"],
             live_distributions_by_ex_date_tiny_filter => live_distributions_by_ex_date_tiny_filter_run : ["get_distributions_by_ex_date"],
+            live_forex_metadata_single_pair => live_forex_metadata_single_pair_run : ["get_forex_metadata"],
             live_forex_quotes_single_pair => live_forex_quotes_single_pair_run : ["get_forex_quotes"],
+            live_forex_single_pair_websocket => live_forex_single_pair_websocket_run : ["start_market_data_subscription", "poll_market_data_subscription", "stop_market_data_subscription"],
             live_fund_fees_single_ticker => live_fund_fees_single_ticker_run : ["get_fund_metadata", "get_fund_fee_metrics"],
             live_iex_level_six_single_ticker_websocket => live_iex_level_six_single_ticker_websocket_run : ["start_market_data_subscription", "poll_market_data_subscription", "stop_market_data_subscription"],
+            live_news_bulk_files => live_news_bulk_files_run : ["get_news_bulk_files"],
             live_read_only_tiingo_capabilities => live_read_only_tiingo_capabilities_run : ["get_stock_metadata", "get_stock_prices", "get_forex_quote", "get_crypto_quote", "get_news", "get_fundamentals_definitions", "get_dividends"],
+            live_rest_parity_inputs => live_rest_parity_inputs_run : ["get_forex_quote", "get_forex_quotes", "get_forex_prices", "get_crypto_quote", "get_crypto_prices", "search_tiingo_assets", "get_iex_market_snapshot"],
             live_search_early_beta => live_search_early_beta_run : ["search_tiingo_assets"],
             live_splits_by_ex_date_tiny_filter => live_splits_by_ex_date_tiny_filter_run : ["get_splits_by_ex_date"],
+            live_supported_tickers_single_prefix => live_supported_tickers_single_prefix_run : ["get_supported_tickers"],
         }
     };
 }
@@ -678,6 +757,8 @@ pub fn live_inventory() -> BTreeMap<String, BTreeSet<String>> {
     for name in [
         "live_mcp_iex_subscription_update_end_to_end",
         "live_mcp_consolidated_subscription_update_end_to_end",
+        "live_mcp_crypto_subscription_update_end_to_end",
+        "live_mcp_forex_subscription_update_end_to_end",
     ] {
         inventory.insert(
             name.to_owned(),

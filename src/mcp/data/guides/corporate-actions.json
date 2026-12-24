@@ -1,34 +1,37 @@
 {
   "asset_class": "corporate-actions",
   "availability": {
-    "as_of": "2026-10-04",
+    "as_of": "2026-12-24",
     "official_sources": [
       "https://www.tiingo.com/documentation/general/overview",
       "https://www.tiingo.com/documentation/corporate-actions/dividends",
       "https://www.tiingo.com/documentation/corporate-actions/splits"
     ],
-    "statement": "Access depends on current Tiingo account entitlements; a 403 means this credential is not entitled to the requested capability."
+    "statement": "Tiingo describes these endpoints as an early release for accounts that turn on beta endpoints and for enterprise customers. An error with kind entitlement (HTTP 403) means that the user's plan does not include the data."
   },
   "common_pitfalls": [
-    "Date params for dividends/splits filter by ex-date, not payment date.",
-    "Batch ex-date results can include announced future actions, and future splits can be cancelled.",
-    "ETFs (e.g. SPY, QQQ) have dividend data via get_dividends."
+    "get_dividends and get_splits filter by ex-date, not by payment date.",
+    "Yield readings run behind. On 2026-12-24, the newest reading was from 2026-12-04, and a later start_date returned an empty list. Use a start_date at least one month ago and give the date of the reading.",
+    "distributionFrequency is a code: w weekly, bm bi-monthly, m monthly, tm tri-monthly, q quarterly, sa semi-annual, a annual, ir irregular, f final, u unknown, c cancelled.",
+    "Announced future dividends and splits can change. splitStatus c means that a split was cancelled.",
+    "Payment, record and declaration dates can be null, and they generally go back only to about 2020.",
+    "Without ex_date, the tools for all tickers return the events of today. Pass ex_date for another day.",
+    "An empty list for a stock can mean that it pays no dividend."
   ],
-  "description": "Dividends, dividend yield history, and stock splits for equities and ETFs.",
-  "ticker_format": "Uppercase symbols, e.g. AAPL, SPY, TSLA",
+  "description": "Dividends, dividend yield and stock splits for stocks, ETFs and mutual funds.",
+  "ticker_format": "Ticker symbols such as AAPL, SPY or TSLA.",
   "tools": [
-    "get_distributions_by_ex_date",
     "get_dividends",
     "get_dividend_yield",
+    "get_distributions_by_ex_date",
     "get_splits",
     "get_splits_by_ex_date"
   ],
   "workflows": [
-    "Use get_dividends for historical cash distributions; dates filter by ex-dividend date.",
-    "Use get_dividend_yield for time-series of yield percentage.",
-    "Use get_splits for historical split events; dates filter by ex-split date.",
-    "Use get_distributions_by_ex_date or get_splits_by_ex_date for cross-ticker exact-date queries and future announcements.",
-    "For dividends and splits, start_date/end_date map to startExDate/endExDate internally.",
-    "For dividend_yield, start_date/end_date map to startDate/endDate."
+    "Dividends of one ticker: call get_dividends with start_date and end_date. distribution is the amount per share.",
+    "Yield over time: call get_dividend_yield. trailingDiv1Y is the yield from the dividends of the past year.",
+    "Splits of one ticker: call get_splits. splitFactor is splitTo divided by splitFrom.",
+    "All tickers on one day: call get_distributions_by_ex_date or get_splits_by_ex_date with ex_date.",
+    "Without access: call get_stock_prices. divCash shows dividends on their ex-date, and splitFactor shows splits."
   ]
 }

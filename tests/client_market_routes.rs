@@ -1,12 +1,17 @@
+#[path = "support/supported_tickers.rs"]
+mod supported_tickers;
+
 use std::time::Duration;
 
 use chrono::NaiveDate;
 use tiingo_mcp::{
     client::{
         TiingoClient,
-        query::{DateRange, EodResample, IexResample, IntradayResample, NewsSort},
+        query::{
+            DateRange, EodResample, IexResample, IntradayResample, NewsSort, SupportedTickersQuery,
+        },
     },
-    config::{Config, RetryPolicy},
+    config::{Config, MAX_RESPONSE_BYTES, RetryPolicy, SUPPORTED_TICKERS_URL},
     error::TiingoError,
 };
 use url::Url;
@@ -21,7 +26,7 @@ fn test_config(base_url: Url) -> Config {
         base_url,
         request_timeout: Duration::from_secs(1),
         retry: RetryPolicy::test(),
-        max_response_bytes: 8 * 1024 * 1024,
+        max_response_bytes: MAX_RESPONSE_BYTES,
     }
 }
 
@@ -96,7 +101,7 @@ async fn iex_snapshot_batches_use_documented_paths_without_query_filters() {
             .await;
         assert_eq!(
             client
-                .get_iex_market_snapshot_with_tickers(tickers.as_deref())
+                .get_iex_market_snapshot_with_options(tickers.as_deref(), None)
                 .await
                 .unwrap(),
             payload
@@ -105,7 +110,7 @@ async fn iex_snapshot_batches_use_documented_paths_without_query_filters() {
     for invalid in [vec![], vec!["AAPL,SPY".into()], vec!["../SPY".into()]] {
         assert!(matches!(
             client
-                .get_iex_market_snapshot_with_tickers(Some(&invalid))
+                .get_iex_market_snapshot_with_options(Some(&invalid), None)
                 .await,
             Err(TiingoError::Validation(_))
         ));
@@ -598,9 +603,54 @@ async fn bulk_eod_prices_use_the_csv_route_and_preserve_raw_adjusted_fields() {
                     "splitFactor": 1.0
                 }
             ],
-            "historyRefreshTickers": ["AAPL", "MSFT"]
+            "historyRefreshTickers": ["AAPL", "MSFT"],
+            "totalRows": 3
         })
     );
+}
+
+#[tokio::test]
+async fn bulk_eod_prices_page_and_trim_rows_but_always_list_every_refresh_ticker() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/tiingo/daily/prices"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(concat!(
+            "date,ticker,open,high,low,close,volume,adjOpen,adjHigh,adjLow,adjClose,adjVolume,divCash,splitFactor\n",
+            "2024-01-02,AAPL,100,105,99,104,1000,50,52.5,49.5,52,2000,0,2\n",
+            "2024-01-02,IBM,1,2,1,2,3,1,2,1,2,3,0,1\n",
+            "2024-01-02,MSFT,200,205,199,204,3000,200,205,199,204,3000,1.25,1\n"
+        )))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = TiingoClient::new(test_config(Url::parse(&server.uri()).unwrap())).unwrap();
+
+    assert_eq!(
+        client
+            .get_bulk_eod_prices_with_options(
+                Some(&["ticker".into(), "close".into()]),
+                Some(1),
+                Some(1),
+            )
+            .await
+            .unwrap(),
+        serde_json::json!({
+            "prices": [{"ticker": "IBM", "close": 2.0}],
+            "historyRefreshTickers": ["AAPL", "MSFT"],
+            "totalRows": 3
+        })
+    );
+    for (columns, limit) in [
+        (vec![], None),
+        (vec!["price".to_owned()], None),
+        (vec!["close".to_owned()], Some(0)),
+    ] {
+        let error = client
+            .get_bulk_eod_prices_with_options(Some(&columns), limit, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, TiingoError::Validation(_)), "{error}");
+    }
 }
 
 #[tokio::test]
@@ -747,7 +797,9 @@ async fn bulk_eod_prices_reject_csv_without_the_required_headers() {
 async fn bulk_eod_prices_reject_oversized_csv_responses() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_string("x".repeat(8 * 1024 * 1024 + 1)))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string("x".repeat(MAX_RESPONSE_BYTES + 1)),
+        )
         .mount(&server)
         .await;
     let client = TiingoClient::new(test_config(Url::parse(&server.uri()).unwrap())).unwrap();
@@ -837,4 +889,440 @@ async fn ticker_metadata_preserves_vendor_supplied_route_not_found_results() {
         .unwrap_err();
 
     assert!(matches!(error, TiingoError::NotFound { .. }));
+}
+
+/// Return every request as its path and sorted query pairs, in arrival order.
+async fn recorded_requests(server: &MockServer) -> Vec<(String, Vec<(String, String)>)> {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|request| {
+            let mut query = request
+                .url
+                .query_pairs()
+                .map(|(name, value)| (name.into_owned(), value.into_owned()))
+                .collect::<Vec<_>>();
+            query.sort_unstable();
+            (request.url.path().to_owned(), query)
+        })
+        .collect()
+}
+
+fn pairs(values: &[(&str, &str)]) -> Vec<(String, String)> {
+    values
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+#[tokio::test]
+async fn forex_feed_choice_is_sent_only_when_supplied() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+        .mount(&server)
+        .await;
+    let client = TiingoClient::new(test_config(Url::parse(&server.uri()).unwrap())).unwrap();
+    let tickers = ["EURUSD".to_owned(), "gbpusd".to_owned()];
+
+    let mut expected = Vec::new();
+    for legacy in [None, Some(false), Some(true)] {
+        client
+            .get_forex_quote_with_options("eurusd", legacy)
+            .await
+            .unwrap();
+        client
+            .get_forex_quotes_with_options(&tickers, legacy)
+            .await
+            .unwrap();
+        client
+            .get_forex_prices_with_options("eurusd", DateRange::default(), None, legacy)
+            .await
+            .unwrap();
+        let text = legacy.map(|value| value.to_string());
+        let mut quote = Vec::new();
+        let mut quotes = vec![("tickers", "eurusd,gbpusd")];
+        if let Some(text) = &text {
+            quote.push(("legacy", text.as_str()));
+            quotes.insert(0, ("legacy", text.as_str()));
+        }
+        expected.extend([
+            ("/tiingo/fx/eurusd/top".to_owned(), pairs(&quote)),
+            ("/tiingo/fx/top".to_owned(), pairs(&quotes)),
+            ("/tiingo/fx/eurusd/prices".to_owned(), pairs(&quote)),
+        ]);
+    }
+
+    assert_eq!(recorded_requests(&server).await, expected);
+}
+
+#[tokio::test]
+async fn forex_metadata_filters_the_catalog_locally() {
+    let server = MockServer::start().await;
+    let catalog = serde_json::json!([
+        {"ticker":"eurusd","baseCurrency":"eur","quoteCurrency":"usd","name":"EUR/USD","description":"EUR/USD"},
+        {"ticker":"usdzmw","baseCurrency":"usd","quoteCurrency":"zmw","name":"USD/ZMW","description":"USD/ZMW"},
+        {"ticker":"xauusd","baseCurrency":"xau","quoteCurrency":"usd","name":"XAU/USD","description":"XAU/USD"}
+    ]);
+    Mock::given(method("GET"))
+        .and(path("/tiingo/fx"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&catalog))
+        .mount(&server)
+        .await;
+    let client = TiingoClient::new(test_config(Url::parse(&server.uri()).unwrap())).unwrap();
+
+    assert_eq!(client.get_forex_metadata(None).await.unwrap(), catalog);
+    let wanted = [
+        " XAUUSD ".to_owned(),
+        "eurusd".to_owned(),
+        "zzzzzz".to_owned(),
+    ];
+    assert_eq!(
+        client.get_forex_metadata(Some(&wanted)).await.unwrap(),
+        serde_json::json!([catalog[0], catalog[2]])
+    );
+    for invalid in [vec![], vec!["eur/usd".to_owned()]] {
+        assert!(matches!(
+            client.get_forex_metadata(Some(&invalid)).await,
+            Err(TiingoError::Validation(_))
+        ));
+    }
+
+    assert_eq!(
+        recorded_requests(&server).await,
+        vec![("/tiingo/fx".to_owned(), vec![]); 2],
+        "the ticker filter must stay local"
+    );
+}
+
+#[tokio::test]
+async fn forex_metadata_reports_an_unexpected_catalog_shape() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&server)
+        .await;
+    let client = TiingoClient::new(test_config(Url::parse(&server.uri()).unwrap())).unwrap();
+
+    assert!(matches!(
+        client
+            .get_forex_metadata(Some(&["eurusd".to_owned()]))
+            .await,
+        Err(TiingoError::Decode { .. })
+    ));
+}
+
+#[tokio::test]
+async fn iex_snapshot_columns_apply_to_both_routes_and_reject_invalid_lists() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+        .mount(&server)
+        .await;
+    let client = TiingoClient::new(test_config(Url::parse(&server.uri()).unwrap())).unwrap();
+    let columns = ["ticker".to_owned(), "tngoLast".to_owned()];
+
+    for tickers in [None, Some(["AAPL".to_owned()].as_slice())] {
+        client
+            .get_iex_market_snapshot_with_options(tickers, Some(&columns))
+            .await
+            .unwrap();
+    }
+    for invalid in [
+        vec![],
+        vec!["ticker,tngoLast".to_owned()],
+        vec!["ticker".to_owned(); 33],
+    ] {
+        assert!(matches!(
+            client
+                .get_iex_market_snapshot_with_options(None, Some(&invalid))
+                .await,
+            Err(TiingoError::Validation(_))
+        ));
+    }
+
+    let query = pairs(&[("columns", "ticker,tngoLast")]);
+    assert_eq!(
+        recorded_requests(&server).await,
+        vec![
+            ("/iex".to_owned(), query.clone()),
+            ("/iex/aapl".to_owned(), query)
+        ]
+    );
+}
+
+fn supported_tickers_client(server: &MockServer, max_response_bytes: usize) -> TiingoClient {
+    let mut config = test_config(Url::parse("http://127.0.0.1:1").unwrap());
+    config.max_response_bytes = max_response_bytes;
+    TiingoClient::new(config)
+        .unwrap()
+        .with_supported_tickers_url(
+            Url::parse(&format!("{}/supported_tickers.zip", server.uri())).unwrap(),
+        )
+}
+
+async fn mount_supported_tickers(server: &MockServer, archive: Vec<u8>) {
+    Mock::given(method("GET"))
+        .and(path("/supported_tickers.zip"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(archive))
+        .mount(server)
+        .await;
+}
+
+#[test]
+fn supported_tickers_use_the_one_fixed_public_address() {
+    assert_eq!(
+        SUPPORTED_TICKERS_URL,
+        "https://apimedia.tiingo.com/docs/tiingo/daily/supported_tickers.zip"
+    );
+}
+
+#[tokio::test]
+async fn supported_tickers_filter_and_page_without_sending_the_api_key() {
+    let server = MockServer::start().await;
+    mount_supported_tickers(
+        &server,
+        supported_tickers::archive("supported_tickers.csv", supported_tickers::CSV.as_bytes()),
+    )
+    .await;
+    let client = supported_tickers_client(&server, MAX_RESPONSE_BYTES);
+    let text = |value: &str| Some(value.to_owned());
+
+    for (query, total, tickers) in [
+        (
+            SupportedTickersQuery::default(),
+            5,
+            vec!["000001", "AAPL", "AAPLX", "AAPU", "MSFT"],
+        ),
+        (
+            SupportedTickersQuery {
+                exchange: text("nasdaq"),
+                asset_type: text("stock"),
+                price_currency: text("usd"),
+                ..Default::default()
+            },
+            2,
+            vec!["AAPL", "MSFT"],
+        ),
+        (
+            SupportedTickersQuery {
+                asset_type: text("Mutual Fund"),
+                ..Default::default()
+            },
+            1,
+            vec!["AAPLX"],
+        ),
+        (
+            SupportedTickersQuery {
+                ticker_prefix: text(" aap "),
+                limit: Some(1),
+                offset: Some(2),
+                ..Default::default()
+            },
+            3,
+            vec!["AAPU"],
+        ),
+        (
+            SupportedTickersQuery {
+                exchange: text("NAS"),
+                ..Default::default()
+            },
+            0,
+            vec![],
+        ),
+        (
+            SupportedTickersQuery {
+                offset: Some(5),
+                ..Default::default()
+            },
+            5,
+            vec![],
+        ),
+    ] {
+        let limit = query.limit.unwrap_or(100);
+        let offset = query.offset.unwrap_or(0);
+        let result = client.get_supported_tickers(&query).await.unwrap();
+        assert_eq!(result["totalMatches"], total, "{query:?}");
+        assert_eq!(result["limit"], limit, "{query:?}");
+        assert_eq!(result["offset"], offset, "{query:?}");
+        assert_eq!(
+            result["tickers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["ticker"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            tickers,
+            "{query:?}"
+        );
+    }
+
+    let fund = client
+        .get_supported_tickers(&SupportedTickersQuery {
+            ticker_prefix: text("AAPLX"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        fund["tickers"][0],
+        serde_json::json!({
+            "ticker": "AAPLX",
+            "exchange": "NMFQS",
+            "assetType": "Mutual Fund",
+            "priceCurrency": "USD",
+            "startDate": null,
+            "endDate": null
+        })
+    );
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 7);
+    for request in requests {
+        assert!(request.url.query().is_none());
+        assert!(!request.headers.contains_key("authorization"));
+        assert!(!format!("{request:?}").contains("test-key"));
+    }
+}
+
+#[tokio::test]
+async fn supported_tickers_work_without_an_api_key() {
+    let server = MockServer::start().await;
+    mount_supported_tickers(
+        &server,
+        supported_tickers::archive("supported_tickers.csv", supported_tickers::CSV.as_bytes()),
+    )
+    .await;
+    let mut config = test_config(Url::parse("http://127.0.0.1:1").unwrap());
+    config.api_key = None;
+    let client = TiingoClient::new(config)
+        .unwrap()
+        .with_supported_tickers_url(
+            Url::parse(&format!("{}/supported_tickers.zip", server.uri())).unwrap(),
+        );
+
+    let result = client
+        .get_supported_tickers(&SupportedTickersQuery::default())
+        .await
+        .unwrap();
+    assert_eq!(result["totalMatches"], 5);
+}
+
+#[tokio::test]
+async fn supported_tickers_reject_blank_filters_and_bad_limits_locally() {
+    let server = MockServer::start().await;
+    let client = supported_tickers_client(&server, MAX_RESPONSE_BYTES);
+    let blank = Some(" ".to_owned());
+    for query in [
+        SupportedTickersQuery {
+            exchange: blank.clone(),
+            ..Default::default()
+        },
+        SupportedTickersQuery {
+            asset_type: blank.clone(),
+            ..Default::default()
+        },
+        SupportedTickersQuery {
+            price_currency: blank.clone(),
+            ..Default::default()
+        },
+        SupportedTickersQuery {
+            ticker_prefix: blank,
+            ..Default::default()
+        },
+        SupportedTickersQuery {
+            limit: Some(0),
+            ..Default::default()
+        },
+        SupportedTickersQuery {
+            limit: Some(1001),
+            ..Default::default()
+        },
+    ] {
+        assert!(
+            matches!(
+                client.get_supported_tickers(&query).await,
+                Err(TiingoError::Validation(_))
+            ),
+            "{query:?}"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn supported_tickers_bound_the_download_and_the_unpacked_file() {
+    const LIMIT: usize = 4096;
+    let csv = format!("{}{}", supported_tickers::CSV, "\n".repeat(LIMIT));
+    let small_archive = supported_tickers::archive("supported_tickers.csv", csv.as_bytes());
+    assert!(small_archive.len() < LIMIT && csv.len() > LIMIT);
+
+    for body in [vec![b'x'; LIMIT + 1], small_archive] {
+        let server = MockServer::start().await;
+        mount_supported_tickers(&server, body).await;
+        let error = supported_tickers_client(&server, LIMIT)
+            .get_supported_tickers(&SupportedTickersQuery::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, TiingoError::ResponseTooLarge { limit: LIMIT, .. }),
+            "{error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn supported_tickers_report_an_unreadable_archive() {
+    let valid = supported_tickers::CSV.as_bytes();
+    let mut damaged = supported_tickers::archive("supported_tickers.csv", valid);
+    let middle = 60;
+    damaged[middle] ^= 0xff;
+    for body in [
+        b"not a zip archive".to_vec(),
+        supported_tickers::archive("another.csv", valid),
+        supported_tickers::archive("supported_tickers.csv", b"ticker,exchange\nAAPL,NASDAQ\n"),
+        supported_tickers::archive("supported_tickers.csv", &[valid, b"BAD,ROW\n"].concat()),
+        damaged,
+    ] {
+        let server = MockServer::start().await;
+        mount_supported_tickers(&server, body).await;
+        let error = supported_tickers_client(&server, MAX_RESPONSE_BYTES)
+            .get_supported_tickers(&SupportedTickersQuery::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, TiingoError::Decode { .. }), "{error:?}");
+    }
+}
+
+#[tokio::test]
+async fn supported_tickers_never_follow_a_redirect_and_keep_error_text_readable() {
+    let elsewhere = MockServer::start().await;
+    for (status, body) in [(302, ""), (418, "short and stout")] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .insert_header("location", elsewhere.uri().as_str())
+                    .set_body_string(body),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let error = supported_tickers_client(&server, MAX_RESPONSE_BYTES)
+            .get_supported_tickers(&SupportedTickersQuery::default())
+            .await
+            .unwrap_err();
+        let TiingoError::Upstream {
+            status: actual,
+            detail,
+            ..
+        } = error
+        else {
+            panic!("expected an upstream error, got {error:?}");
+        };
+        assert_eq!((actual, detail.as_str()), (status, body));
+    }
+    assert!(elsewhere.received_requests().await.unwrap().is_empty());
 }

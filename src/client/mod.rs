@@ -5,16 +5,18 @@ use futures_util::StreamExt;
 use reqwest::{
     Client, StatusCode,
     header::{AUTHORIZATION, HeaderMap, HeaderValue, RETRY_AFTER},
+    redirect::Policy,
 };
 use serde_json::Value;
 use url::Url;
 
 use crate::{
-    config::Config,
+    config::{Config, SUPPORTED_TICKERS_URL},
     error::{TiingoError, sanitize_detail},
 };
 
 pub mod boats;
+pub mod connection;
 pub mod corporate_actions;
 pub mod crypto;
 pub mod crypto_yield;
@@ -27,10 +29,14 @@ pub mod iex;
 pub mod news;
 pub mod query;
 pub mod search;
+pub mod supported_tickers;
 
 #[derive(Clone, Debug)]
 pub struct TiingoClient {
     http: Client,
+    /// Used only for public files on another host, so it refuses redirects.
+    public_files: Client,
+    supported_tickers_url: Url,
     config: Config,
 }
 
@@ -38,7 +44,23 @@ impl TiingoClient {
     pub fn new(config: Config) -> anyhow::Result<Self> {
         config.retry.validate()?;
         let http = Client::builder().timeout(config.request_timeout).build()?;
-        Ok(Self { http, config })
+        let public_files = Client::builder()
+            .timeout(config.request_timeout)
+            .redirect(Policy::none())
+            .build()?;
+        Ok(Self {
+            http,
+            public_files,
+            supported_tickers_url: Url::parse(SUPPORTED_TICKERS_URL)?,
+            config,
+        })
+    }
+
+    /// Replace the fixed ticker list address. Only tests may call this.
+    #[doc(hidden)]
+    pub fn with_supported_tickers_url(mut self, url: Url) -> Self {
+        self.supported_tickers_url = url;
+        self
     }
 
     pub fn from_env() -> anyhow::Result<Self> {
@@ -71,6 +93,17 @@ impl TiingoClient {
         path: &str,
         query: &[(&str, String)],
     ) -> Result<Bytes, TiingoError> {
+        self.get_bytes_with_headers(capability, path, query, HeaderMap::new())
+            .await
+    }
+
+    async fn get_bytes_with_headers(
+        &self,
+        capability: &'static str,
+        path: &str,
+        query: &[(&str, String)],
+        mut headers: HeaderMap,
+    ) -> Result<Bytes, TiingoError> {
         let url = self
             .config
             .base_url
@@ -91,20 +124,20 @@ impl TiingoClient {
                     "set TIINGO_API_KEY before calling Tiingo tools".to_owned(),
                 )
             })?;
-        let mut authorization =
-            HeaderValue::from_str(&format!("Token {api_key}")).map_err(|_| {
+        let mut authorization = HeaderValue::from_bytes(format!("Token {api_key}").as_bytes())
+            .map_err(|_| {
                 TiingoError::Configuration("TIINGO_API_KEY contains invalid characters".to_owned())
             })?;
         authorization.set_sensitive(true);
-        let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, authorization);
 
-        self.send_with_retry(capability, url, headers, query, api_key)
+        self.send_with_retry(&self.http, capability, url, headers, query, api_key)
             .await
     }
 
     async fn send_with_retry(
         &self,
+        http: &Client,
         capability: &'static str,
         url: Url,
         headers: HeaderMap,
@@ -114,7 +147,14 @@ impl TiingoClient {
         let mut last_error = None;
         for attempt in 1..=self.config.retry.max_attempts {
             match self
-                .send_once(capability, url.clone(), headers.clone(), query, api_key)
+                .send_once(
+                    http,
+                    capability,
+                    url.clone(),
+                    headers.clone(),
+                    query,
+                    api_key,
+                )
                 .await
             {
                 Ok(value) => return Ok(value),
@@ -147,14 +187,14 @@ impl TiingoClient {
 
     async fn send_once(
         &self,
+        http: &Client,
         capability: &'static str,
         url: Url,
         headers: HeaderMap,
         query: &[(&str, String)],
         api_key: &str,
     ) -> Result<Bytes, AttemptFailure> {
-        let response = self
-            .http
+        let response = http
             .get(url)
             .headers(headers)
             .query(query)
@@ -288,7 +328,10 @@ async fn bounded_error_text(
     if let Some(prefix_len) = redacted_suffix {
         bytes.truncate(bytes.len() - prefix_len);
     }
-    let mut text = String::from_utf8_lossy(&bytes).replace(api_key, "[REDACTED]");
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    if !api_key.is_empty() {
+        text = text.replace(api_key, "[REDACTED]");
+    }
     if redacted_suffix.is_some() {
         text.push_str("[REDACTED]");
     }

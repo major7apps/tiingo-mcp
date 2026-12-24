@@ -1,7 +1,7 @@
 {
   "asset_class": "stocks",
   "availability": {
-    "as_of": "2026-11-21",
+    "as_of": "2026-12-24",
     "official_sources": [
       "https://www.tiingo.com/documentation/general/overview",
       "https://www.tiingo.com/documentation/end-of-day",
@@ -10,43 +10,53 @@
       "https://www.tiingo.com/documentation/equity-realtime-stock-data",
       "https://www.tiingo.com/documentation/boats"
     ],
-    "statement": "Access depends on current Tiingo account entitlements; a 403 means this credential is not entitled to the requested capability."
+    "statement": "End-of-day prices, the 24x5 consolidated feed and IEX reference prices are part of every Tiingo plan, including the free Starter plan. BOATS needs a paid add-on. Direct IEX quotes and trades need a market data agreement with IEX. An error with kind entitlement (HTTP 403) means that the user's plan does not include the data."
   },
   "common_pitfalls": [
-    "Tiingo may return stock tickers in lowercase; compare ticker identities without regard to ASCII case.",
-    "Intraday data is limited to recent history; check metadata for available date range.",
-    "get_realtime_price may return stale data outside market hours unless after_hours=True.",
-    "The vendor-supplied /tiingo/daily/meta route is availability-dependent and requires an explicit columns list.",
-    "Use 24x5 Consolidated for derived US equity reference prices and liquidity estimates from Sunday 8pm through Friday 8pm ET on all self-serve plans. Overnight bars begin in July 2026. Use BOATS for venue-native overnight data from 8pm to 3:59am ET with the separate BOATS entitlement. At 8pm ET prevClose switches to the current trading day's adjusted official close. Until available, prevClose uses the last trade before 8pm and prevDate is null."
+    "The consolidated feed (get_equity_realtime_snapshot, get_equity_intraday_prices) and the IEX feed (get_realtime_price, get_iex_market_snapshot, get_intraday_prices) are different sources. Prefer the consolidated feed. Use IEX only when the user asks for that exchange.",
+    "Some IEX fields, such as last, bidPrice and askPrice, are null without an IEX market data agreement. tngoLast is always meant for use.",
+    "lqBidPrice, lqAskPrice and lqSpread in the consolidated feed are estimates of liquidity, not quotes that can be traded.",
+    "Bars within the day are not adjusted for splits or dividends, and one request returns at most 10,000 bars. Use several shorter date ranges for more.",
+    "Bars leave out volume unless you request it with columns=[\"open\",\"high\",\"low\",\"close\",\"volume\"]. IEX volume counts only trades on IEX.",
+    "volume in the consolidated snapshot can include delayed volume, so it is not a live total of all trades.",
+    "Snapshots leave out unknown tickers without an error, so compare the result with your request. get_stock_metadata, get_stock_prices and the bar tools return not_found instead.",
+    "Tiingo can return tickers in lowercase, so compare them without regard to letter case.",
+    "Most daily prices are ready between 5:30 PM and 5:45 PM ET, and corrections can arrive until about 8:00 PM ET. Mutual fund prices are ready after midnight.",
+    "At 8:00 PM ET, prevClose changes to the official close of the current trading day.",
+    "get_ticker_metadata reads a route that Tiingo does not offer to every account, and it can return not_found for all requests. Use get_stock_metadata or get_supported_tickers instead.",
+    "A whole-market snapshot holds thousands of rows, and the full IEX one passes the server's size limit. Pass tickers, or columns for get_iex_market_snapshot. get_bulk_eod_prices returns 10,000 rows at a time."
   ],
-  "description": "Equities with EOD and bulk refresh, lifecycle metadata, IEX, consolidated realtime, and BOATS overnight data.",
-  "ticker_format": "Uppercase symbols, e.g. AAPL, MSFT, GOOGL, BRK-A",
+  "description": "Prices and listing details for US stocks, ETFs and mutual funds: daily history, bars within the day, current prices and overnight prices.",
+  "request_controls": {
+    "boats_history": "get_boats_prices accepts force_fill. after_hours has no effect there. Without dates, it returns the latest overnight session.",
+    "eod": "get_stock_prices accepts columns, and sort as a field name with an optional leading - for newest or largest first.",
+    "intervals": "Bars within the day accept a whole number followed by min or hour, such as 1min, 45min or 4hour. The default is 5min.",
+    "snapshots": "get_equity_realtime_snapshot and get_boats_snapshot accept ticker or tickers, not both. get_iex_market_snapshot accepts tickers. A list has 1 to 100 symbols."
+  },
+  "ticker_format": "Ticker symbols such as AAPL or SPY, in any letter case. Write share classes with a hyphen, such as BRK-A, not with a period. Preferred shares look like SPG-P-J, and most mutual funds end in X, such as VFINX.",
   "tools": [
     "get_stock_metadata",
+    "get_ticker_metadata",
+    "get_supported_tickers",
     "get_stock_prices",
     "get_bulk_eod_prices",
-    "get_ticker_metadata",
-    "get_realtime_price",
-    "get_intraday_prices",
-    "get_iex_market_snapshot",
     "get_equity_realtime_snapshot",
     "get_equity_intraday_prices",
+    "get_realtime_price",
+    "get_iex_market_snapshot",
+    "get_intraday_prices",
     "get_boats_snapshot",
     "get_boats_prices"
   ],
   "workflows": [
-    "Fetch metadata first with get_stock_metadata to verify ticker validity and date range.",
-    "Use get_stock_prices for EOD OHLCV history; supports daily/weekly/monthly/annually resampling.",
-    "Use get_bulk_eod_prices for daily cache refresh, then reseed ticker history when splitFactor != 1 or divCash > 0.",
-    "Use get_ticker_metadata only with the lifecycle columns needed for the task.",
-    "Use get_realtime_price for current IEX top-of-book price during market hours.",
-    "Use get_intraday_prices for sub-daily IEX data at 1min, 5min, 15min, 30min, or 1hour intervals.",
-    "Use ticker-filtered consolidated or BOATS tools before considering their large all-market snapshots."
-  ],
-  "request_controls": {
-    "eod": "get_stock_prices accepts columns and sort (a field name, prefixed with - for descending).",
-    "iex_history": "get_intraday_prices accepts after_hours and force_fill; resample_freq accepts positive integer min or hour intervals such as 45min or 4hour.",
-    "snapshots": "get_iex_market_snapshot, get_equity_realtime_snapshot, and get_boats_snapshot accept tickers arrays of 1 to 100 symbols. Supply ticker or tickers, never both; omitting both preserves the all-market request.",
-    "boats_history": "get_boats_prices accepts force_fill. Consolidated and BOATS history accept custom positive integer intervals; existing 1day remains supported."
-  }
+    "Current price: call get_equity_realtime_snapshot with up to 100 tickers. It uses the 24x5 consolidated feed. tngoLast is the latest price and prevClose is the previous close.",
+    "Daily history: call get_stock_prices with start_date and end_date. Use adjClose to compare dates, because it accounts for splits and dividends. Without dates, it returns only the latest price.",
+    "Long daily history: add resample_freq=weekly, monthly or annually, or limit the fields with columns.",
+    "Minute or hour bars: call get_equity_intraday_prices with a date range and resample_freq such as 5min or 1hour. Set after_hours=true to include premarket, evening and overnight bars.",
+    "Listing details: call get_stock_metadata for the name, exchange, description, and first and last price date of one ticker.",
+    "A list of tickers: call get_supported_tickers with exchange, asset_type, price_currency or ticker_prefix. It reads a public file and needs no API key.",
+    "Local price cache: load each ticker once with get_stock_prices, then call get_bulk_eod_prices once a day. Raise offset until you have all totalRows, because each call returns one page. Reload the full history of every ticker in historyRefreshTickers.",
+    "Overnight quotes from the Blue Ocean venue: use get_boats_snapshot and get_boats_prices, from 8:00 PM to 3:59 AM ET, Sunday through Thursday. The consolidated feed also covers these hours, without an add-on.",
+    "Live prices: read tiingo://guide/market-data."
+  ]
 }

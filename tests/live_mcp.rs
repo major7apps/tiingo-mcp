@@ -13,6 +13,7 @@ use rmcp::{
     transport::TokioChildProcess,
 };
 use serde_json::Value;
+use tiingo_mcp::websocket::protocol::Service;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -181,7 +182,7 @@ async fn close(mut client: RunningService<RoleClient, ()>) -> anyhow::Result<()>
 }
 
 #[tokio::test]
-#[ignore = "requires TIINGO_API_KEY; 32 bounded REST calls, at most 96 HTTP attempts"]
+#[ignore = "requires TIINGO_API_KEY; 37 bounded REST calls, at most 111 HTTP attempts"]
 async fn live_mcp_bounded_rest_end_to_end() -> anyhow::Result<()> {
     let client = connect(true).await?;
     let mut validated = 0;
@@ -236,17 +237,24 @@ async fn live_mcp_bounded_rest_end_to_end() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Run one bounded level-six start/update/poll/stop lifecycle and clean up after failure too.
-async fn live_subscription_update(service: &str) -> anyhow::Result<()> {
+/// Run one bounded default-level start/update/poll/stop lifecycle and clean up after failure too.
+///
+/// The second update runs on the same connection, so it fails if the first one closed it.
+async fn live_subscription_update(
+    service: Service,
+    first: &str,
+    second: &str,
+) -> anyhow::Result<()> {
+    let name = service.name();
     let client = connect(true).await?;
     let mut subscription_id = None;
     let outcome = async {
         let started = call(&client, "start_market_data_subscription", serde_json::json!({
-            "service": service, "symbols": ["AAPL"], "threshold_level": 6
+            "service": name, "symbols": [first]
         })).await?;
         if started.is_error == Some(true) {
             if is_entitlement(&started)? {
-                println!("LIVE_STDIO {service}: start entitlement; update/poll/stop skipped because no subscription exists");
+                println!("LIVE_STDIO {name}: start entitlement; update/poll/stop skipped because no subscription exists");
                 return Ok(());
             }
             anyhow::bail!("stdio subscription start failed");
@@ -260,39 +268,43 @@ async fn live_subscription_update(service: &str) -> anyhow::Result<()> {
             })).await?;
             anyhow::ensure!(classify_subscription_poll(&polled, &id)? == SubscriptionPollOutcome::Entitlement,
                 "non-active start did not produce terminal entitlement evidence");
-            println!("LIVE_STDIO {service}: entitlement before start publication; update skipped, cleanup still required");
+            println!("LIVE_STDIO {name}: entitlement before start publication; update skipped, cleanup still required");
             return Ok(());
         }
-        let updated = call(&client, "update_market_data_subscription", serde_json::json!({
-            "subscription_id": id, "remove_symbols": ["AAPL"], "add_symbols": ["MSFT"]
-        })).await?;
-        if updated.is_error == Some(true) && is_entitlement(&updated)? {
-            println!("LIVE_STDIO {service}: update entitlement HTTP 403; poll skipped, cleanup still required");
-            return Ok(());
-        }
-        let updated = data(&updated)?;
-        anyhow::ensure!(updated["id"] == id && updated["state"] == "active" && updated["symbols"] == serde_json::json!(["MSFT"]), "update identity/state/symbols were inconsistent");
-        let polled = call(&client, "poll_market_data_subscription", serde_json::json!({
-            "subscription_id": id, "limit": 1, "max_wait_ms": 1000
-        })).await?;
-        if classify_subscription_poll(&polled, &id)? == SubscriptionPollOutcome::Entitlement {
-            println!("LIVE_STDIO {service}: entitlement after activation; delivery not established");
-            return Ok(());
-        }
-        let polled = data(&polled)?;
-        let events = polled["events"].as_array().context("poll events missing")?;
-        anyhow::ensure!(events.len() <= 1, "poll exceeded requested event bound");
-        let protocol_service = if service == "iex" {
-            tiingo_mcp::websocket::protocol::Service::Iex
-        } else {
-            tiingo_mcp::websocket::protocol::Service::Consolidated
-        };
         let mut delivered = false;
-        for event in events {
-            // Cursor zero may replay valid AAPL events queued before the update acknowledgement.
-            delivered |= live_cases::validate_market_event(&event["payload"], protocol_service, &["AAPL", "MSFT"])?;
+        let mut after_sequence = 0;
+        for (remove, add, expected) in [
+            (vec![first], second, vec![second]),
+            (vec![], first, vec![second, first]),
+        ] {
+            let updated = call(&client, "update_market_data_subscription", serde_json::json!({
+                "subscription_id": id, "remove_symbols": remove, "add_symbols": [add]
+            })).await?;
+            if updated.is_error == Some(true) && is_entitlement(&updated)? {
+                println!("LIVE_STDIO {name}: update entitlement HTTP 403; poll skipped, cleanup still required");
+                return Ok(());
+            }
+            let updated = data(&updated)?;
+            anyhow::ensure!(updated["id"] == id && updated["state"] == "active" && updated["symbols"] == serde_json::json!(expected), "update identity/state/symbols were inconsistent");
+            // Tiingo closes a connection shortly after a bad frame, so poll until that would show.
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let polled = call(&client, "poll_market_data_subscription", serde_json::json!({
+                "subscription_id": id, "after_sequence": after_sequence, "limit": 1, "max_wait_ms": 1000
+            })).await?;
+            if classify_subscription_poll(&polled, &id)? == SubscriptionPollOutcome::Entitlement {
+                println!("LIVE_STDIO {name}: entitlement after activation; delivery not established");
+                return Ok(());
+            }
+            let polled = data(&polled)?;
+            let events = polled["events"].as_array().context("poll events missing")?;
+            anyhow::ensure!(events.len() <= 1, "poll exceeded requested event bound");
+            for event in events {
+                // An event for the removed symbol can have arrived before the update.
+                delivered |= live_cases::validate_market_event(&event["payload"], service, &[first, second])?;
+                after_sequence = event["sequence"].as_u64().context("event sequence missing")?;
+            }
         }
-        println!("LIVE_STDIO {service}: update acknowledged, active poll, market_data_delivered={delivered}");
+        println!("LIVE_STDIO {name}: updates acknowledged, active polls, market_data_delivered={delivered}");
         Ok(())
     }.await;
     let stop = if let Some(id) = subscription_id {
@@ -321,13 +333,25 @@ async fn live_subscription_update(service: &str) -> anyhow::Result<()> {
 #[tokio::test]
 #[ignore = "requires TIINGO_API_KEY; one level-6 IEX start/update/poll/stop lifecycle"]
 async fn live_mcp_iex_subscription_update_end_to_end() -> anyhow::Result<()> {
-    live_subscription_update("iex").await
+    live_subscription_update(Service::Iex, "AAPL", "MSFT").await
 }
 
 #[tokio::test]
 #[ignore = "requires TIINGO_API_KEY and consolidated session; one level-6 start/update/poll/stop lifecycle"]
 async fn live_mcp_consolidated_subscription_update_end_to_end() -> anyhow::Result<()> {
-    live_subscription_update("consolidated").await
+    live_subscription_update(Service::Consolidated, "AAPL", "MSFT").await
+}
+
+#[tokio::test]
+#[ignore = "requires TIINGO_API_KEY; one level-5 crypto start/update/poll/stop lifecycle"]
+async fn live_mcp_crypto_subscription_update_end_to_end() -> anyhow::Result<()> {
+    live_subscription_update(Service::Crypto, "btcusd", "ethusd").await
+}
+
+#[tokio::test]
+#[ignore = "requires TIINGO_API_KEY; one level-4 forex start/update/poll/stop lifecycle"]
+async fn live_mcp_forex_subscription_update_end_to_end() -> anyhow::Result<()> {
+    live_subscription_update(Service::Forex, "eurusd", "gbpusd").await
 }
 
 #[tokio::test]
@@ -356,7 +380,7 @@ fn bounded_rest_cases_are_unique_filtered_and_parseable() {
         .iter()
         .map(|case| case.tool)
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(names.len(), 32);
+    assert_eq!(names.len(), 37);
     assert_eq!(names.len(), REST_CASES.len());
     for case in REST_CASES {
         let arguments = case.arguments();
@@ -367,6 +391,13 @@ fn bounded_rest_cases_are_unique_filtered_and_parseable() {
             }
             "get_equity_realtime_snapshot" | "get_boats_snapshot" => {
                 assert_eq!(arguments["ticker"], "AAPL")
+            }
+            "get_supported_tickers" => assert_eq!(arguments["ticker_prefix"], "AAPL"),
+            "get_forex_metadata" => {
+                assert_eq!(arguments["tickers"], serde_json::json!(["eurusd"]))
+            }
+            "get_crypto_top_of_book" => {
+                assert_eq!(arguments["tickers"], serde_json::json!(["btcusd"]))
             }
             "get_crypto_quote" | "get_crypto_metadata" => {
                 assert_eq!(arguments["tickers"], "btcusd")
@@ -384,7 +415,6 @@ fn bounded_rest_cases_are_unique_filtered_and_parseable() {
 
 #[test]
 fn live_market_delivery_requires_subscribed_identity_valid_timestamp_and_numeric_price() {
-    use tiingo_mcp::websocket::protocol::Service;
     let mut payload = serde_json::json!({"messageType":"A", "service":"iex",
         "data":["2024-01-02T14:30:00Z", "AAPL", 185.92]});
     assert!(live_cases::validate_market_event(&payload, Service::Iex, &["AAPL"]).unwrap());
@@ -397,6 +427,36 @@ fn live_market_delivery_requires_subscribed_identity_valid_timestamp_and_numeric
     payload["data"][0] = "2024-01-02T14:30:00Z".into();
     payload["data"][2] = "not-numeric".into();
     assert!(live_cases::validate_market_event(&payload, Service::Iex, &["AAPL"]).is_err());
+    for (service, data) in [
+        (
+            Service::Crypto,
+            serde_json::json!([
+                "T",
+                "btcusd",
+                "2024-01-02T14:30:00+00:00",
+                "gdax",
+                0.5,
+                48384.77
+            ]),
+        ),
+        (
+            Service::Forex,
+            serde_json::json!([
+                "Q",
+                "btcusd",
+                "2024-01-02T14:30:00+00:00",
+                1.0,
+                1.1,
+                1.15,
+                1.0,
+                1.2
+            ]),
+        ),
+    ] {
+        let payload = serde_json::json!({"messageType":"A", "service":service.code(), "data":data});
+        assert!(live_cases::validate_market_event(&payload, service, &["btcusd"]).unwrap());
+        assert!(live_cases::validate_market_event(&payload, service, &["ethusd"]).is_err());
+    }
     let heartbeat = serde_json::json!({"messageType":"H","response":{"code":200,"message":"ok"}});
     assert!(!live_cases::validate_market_event(&heartbeat, Service::Iex, &["AAPL"]).unwrap());
 }

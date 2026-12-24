@@ -9,19 +9,23 @@ use crate::error::TiingoError;
 impl TiingoClient {
     /// Fetch the IEX all-market snapshot using the existing default route.
     pub async fn get_iex_market_snapshot(&self) -> Result<serde_json::Value, TiingoError> {
-        self.get_iex_market_snapshot_with_tickers(None).await
+        self.get_iex_market_snapshot_with_options(None, None).await
     }
 
-    /// Fetch IEX snapshots with an optional normalized list of one to 100 tickers.
-    pub async fn get_iex_market_snapshot_with_tickers(
+    /// Fetch IEX snapshots with an optional normalized list of one to 100 tickers and column selection.
+    pub async fn get_iex_market_snapshot_with_options(
         &self,
         tickers: Option<&[String]>,
+        columns: Option<&[String]>,
     ) -> Result<serde_json::Value, TiingoError> {
         let path = match tickers {
             Some(tickers) => format!("/iex/{}", normalize_symbol_list(tickers)?),
             None => "/iex".to_owned(),
         };
-        self.get_json("IEX market snapshot", &path, &[]).await
+        let query = validate_column_list(columns)?
+            .map(|value| vec![("columns", value)])
+            .unwrap_or_default();
+        self.get_json("IEX market snapshot", &path, &query).await
     }
 
     pub async fn get_realtime_price(

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     future::Future,
     sync::{Arc, LazyLock},
 };
@@ -15,21 +15,21 @@ use tokio_tungstenite::tungstenite::{Error as WebSocketError, Message, error::Pr
 
 use crate::{
     config::{
-        MAX_WEBSOCKET_POLL_BYTES, MAX_WEBSOCKET_QUEUE_BYTES, MAX_WEBSOCKET_QUEUE_EVENTS,
-        MAX_WEBSOCKET_SYMBOLS, WEBSOCKET_ABSOLUTE_LIFETIME, WEBSOCKET_ACK_TIMEOUT,
-        WEBSOCKET_IDLE_LIFETIME, WEBSOCKET_LIVENESS_TIMEOUT,
+        MAX_WEBSOCKET_POLL_BYTES, MAX_WEBSOCKET_SYMBOLS, WEBSOCKET_ABSOLUTE_LIFETIME,
+        WEBSOCKET_ACK_TIMEOUT, WEBSOCKET_IDLE_LIFETIME, WEBSOCKET_LIVENESS_TIMEOUT,
     },
     error::TiingoError,
     websocket::protocol::{
-        Authorization, MarketData, ProtocolCodec, RawMessageType, ServerMessage, Service,
-        SubscriptionAction, SubscriptionId, json_number_matches_u64, redact_bounded_secret,
+        Acknowledgement, Authorization, Information, MarketData, ProtocolCodec, RawMessageType,
+        ServerMessage, Service, SubscriptionAction, SubscriptionId, json_number_matches_u64,
+        redact_bounded_secret,
     },
 };
 
 use super::{
-    CAPABILITY, ClientSocket, MarketDataEvent, PollResult, ReceiveClock, ReconnectClock, Session,
-    SubscriptionStatus, TerminalErrorKind, TiingoConnector, WorkerCommand, set_status,
-    set_terminal_failure,
+    CAPABILITY, ClientSocket, MarketDataEvent, PollResult, QueuedEvent, ReceiveClock,
+    ReconnectClock, Session, SubscriptionStatus, TerminalErrorKind, TiingoConnector, WorkerCommand,
+    set_status, set_terminal_failure,
 };
 
 static WORST_CASE_EMPTY_POLL_BYTES: LazyLock<usize> = LazyLock::new(|| {
@@ -68,7 +68,7 @@ pub(super) async fn run_worker(
             Err(_) => Err(TiingoError::Timeout { capability: CAPABILITY }),
         },
     };
-    let (mut socket, mut subscription_id) = match established {
+    let (mut socket, subscription_id) = match established {
         Ok(established) => established,
         Err(error) => {
             set_status(&session, SubscriptionStatus::Failed).await;
@@ -76,10 +76,10 @@ pub(super) async fn run_worker(
             return;
         }
     };
-    let mut acknowledged_subscription_ids = vec![subscription_id.clone()];
+    let mut acknowledged_subscription_ids = vec![subscription_id];
     set_status(&session, SubscriptionStatus::Active).await;
     if initial.send(Ok(())).is_err() {
-        close_socket(&mut socket, &codec, authorization, subscription_id, symbols).await;
+        close_socket(&mut socket, &codec, authorization, symbols).await;
         set_status(&session, SubscriptionStatus::Stopped).await;
         return;
     }
@@ -99,7 +99,6 @@ pub(super) async fn run_worker(
                         &mut socket,
                         &codec,
                         authorization,
-                        subscription_id,
                         symbols,
                     ).await;
                     set_status(&session, SubscriptionStatus::Expired).await;
@@ -112,7 +111,6 @@ pub(super) async fn run_worker(
                     &mut socket,
                     &codec,
                     authorization,
-                    subscription_id,
                     symbols,
                 ).await;
                 set_status(&session, SubscriptionStatus::Stopped).await;
@@ -122,6 +120,7 @@ pub(super) async fn run_worker(
                 match command {
                     Some(WorkerCommand::Update { add_symbols, remove_symbols, response }) => {
                         let symbols_before_update = symbols.clone();
+                        let mut buffered_messages = BufferedTextMessages::default();
                         let update = run_with_session_control(
                             &session,
                             &mut cancel,
@@ -132,14 +131,25 @@ pub(super) async fn run_worker(
                                 clock.as_ref(),
                                 &mut last_liveness,
                                 authorization.clone(),
-                                &mut subscription_id,
-                                &mut acknowledged_subscription_ids,
+                                &acknowledged_subscription_ids,
+                                &mut buffered_messages,
                                 &mut symbols,
                                 add_symbols,
                                 remove_symbols,
                             ),
                         )
                         .await;
+                        if matches!(update, Controlled::Cancelled | Controlled::Expired) {
+                            // Events that arrived before the session ended stay readable.
+                            let _ = publish_buffered_messages(
+                                &session,
+                                &codec,
+                                &authorization,
+                                &acknowledged_subscription_ids,
+                                &mut buffered_messages,
+                            )
+                            .await;
+                        }
                         match update {
                             Controlled::Cancelled => {
                                 let error = TiingoError::Transport {
@@ -155,7 +165,6 @@ pub(super) async fn run_worker(
                                     &mut socket,
                                     &codec,
                                     authorization,
-                                    subscription_id,
                                     symbols,
                                 )
                                 .await;
@@ -176,7 +185,6 @@ pub(super) async fn run_worker(
                                     &mut socket,
                                     &codec,
                                     authorization,
-                                    subscription_id,
                                     symbols,
                                 )
                                 .await;
@@ -282,7 +290,6 @@ pub(super) async fn run_worker(
                                     &mut socket,
                                     &codec,
                                     authorization,
-                                    subscription_id,
                                     symbols,
                                 )
                                 .await;
@@ -294,7 +301,6 @@ pub(super) async fn run_worker(
                                     &mut socket,
                                     &codec,
                                     authorization,
-                                    subscription_id,
                                     symbols,
                                 )
                                 .await;
@@ -340,10 +346,11 @@ pub(super) async fn run_worker(
         )
         .await
         {
-            ReconnectOutcome::Connected(new_socket, new_subscription_id) => {
+            ReconnectOutcome::Connected(new_socket, subscription_id) => {
                 socket = *new_socket;
-                remember_subscription_id(&mut acknowledged_subscription_ids, &new_subscription_id);
-                subscription_id = new_subscription_id;
+                if !acknowledged_subscription_ids.contains(&subscription_id) {
+                    acknowledged_subscription_ids.push(subscription_id);
+                }
                 last_liveness = Instant::now();
                 set_status(&session, SubscriptionStatus::Active).await;
             }
@@ -371,7 +378,7 @@ async fn establish_connection(
     symbols: Vec<String>,
 ) -> Result<(ClientSocket, SubscriptionId), TiingoError> {
     let mut socket = connector.connect(service).await?;
-    let command = codec.initial_subscribe(authorization, symbols);
+    let command = codec.command(SubscriptionAction::Subscribe, authorization, symbols);
     let payload = serde_json::to_string(&command).map_err(|_| TiingoError::WebSocketProtocol {
         reason: "subscribe command could not be encoded",
     })?;
@@ -506,49 +513,43 @@ async fn apply_update(
     clock: &dyn ReceiveClock,
     last_liveness: &mut Instant,
     authorization: Authorization,
-    subscription_id: &mut SubscriptionId,
-    acknowledged_subscription_ids: &mut Vec<SubscriptionId>,
+    acknowledged_subscription_ids: &[SubscriptionId],
+    buffered_messages: &mut BufferedTextMessages,
     symbols: &mut Vec<String>,
     add_symbols: Vec<String>,
     remove_symbols: Vec<String>,
 ) -> Result<(), TiingoError> {
     validate_resulting_symbols(symbols, &add_symbols, &remove_symbols)?;
 
-    if !remove_symbols.is_empty() {
-        let mut buffered_messages = BufferedTextMessages::default();
-        let acknowledgement = send_update_and_ack(
+    for (action, changed_symbols) in [
+        (SubscriptionAction::Unsubscribe, remove_symbols),
+        (SubscriptionAction::Subscribe, add_symbols),
+    ] {
+        if changed_symbols.is_empty() {
+            continue;
+        }
+        *buffered_messages = BufferedTextMessages::default();
+        let acknowledged = send_update_and_ack(
             socket,
             codec,
             session,
             clock,
             last_liveness,
-            &mut buffered_messages,
-            SubscriptionAction::Unsubscribe,
+            buffered_messages,
+            action,
             authorization.clone(),
-            subscription_id.clone(),
-            remove_symbols.clone(),
+            changed_symbols.clone(),
         )
         .await;
-        let acknowledged_subscription_id = match acknowledgement {
-            Ok(subscription_id) => subscription_id,
-            Err(error) => {
-                if !buffered_messages.overflowed {
-                    publish_buffered_messages(
-                        session,
-                        codec,
-                        &authorization,
-                        acknowledged_subscription_ids,
-                        buffered_messages,
-                    )
-                    .await?;
+        if acknowledged.is_ok() {
+            match action {
+                SubscriptionAction::Unsubscribe => {
+                    symbols.retain(|symbol| !changed_symbols.contains(symbol));
                 }
-                return Err(error);
+                SubscriptionAction::Subscribe => symbols.extend(changed_symbols),
             }
-        };
-        remember_subscription_id(acknowledged_subscription_ids, &acknowledged_subscription_id);
-        *subscription_id = acknowledged_subscription_id;
-        symbols.retain(|symbol| !remove_symbols.contains(symbol));
-        session.data.lock().await.symbols = symbols.clone();
+            session.data.lock().await.symbols = symbols.clone();
+        }
         publish_buffered_messages(
             session,
             codec,
@@ -557,50 +558,7 @@ async fn apply_update(
             buffered_messages,
         )
         .await?;
-    }
-    if !add_symbols.is_empty() {
-        let mut buffered_messages = BufferedTextMessages::default();
-        let acknowledgement = send_update_and_ack(
-            socket,
-            codec,
-            session,
-            clock,
-            last_liveness,
-            &mut buffered_messages,
-            SubscriptionAction::Subscribe,
-            authorization.clone(),
-            subscription_id.clone(),
-            add_symbols.clone(),
-        )
-        .await;
-        let acknowledged_subscription_id = match acknowledgement {
-            Ok(subscription_id) => subscription_id,
-            Err(error) => {
-                if !buffered_messages.overflowed {
-                    publish_buffered_messages(
-                        session,
-                        codec,
-                        &authorization,
-                        acknowledged_subscription_ids,
-                        buffered_messages,
-                    )
-                    .await?;
-                }
-                return Err(error);
-            }
-        };
-        remember_subscription_id(acknowledged_subscription_ids, &acknowledged_subscription_id);
-        *subscription_id = acknowledged_subscription_id;
-        symbols.extend(add_symbols);
-        session.data.lock().await.symbols = symbols.clone();
-        publish_buffered_messages(
-            session,
-            codec,
-            &authorization,
-            acknowledged_subscription_ids,
-            buffered_messages,
-        )
-        .await?;
+        acknowledged?;
     }
     Ok(())
 }
@@ -627,8 +585,7 @@ pub(super) fn validate_resulting_symbols(
     }
     if !(1..=MAX_WEBSOCKET_SYMBOLS).contains(&resulting.len()) {
         return Err(TiingoError::Validation(
-            "an updated WebSocket subscription must contain between 1 and 100 equity symbols"
-                .into(),
+            "an updated WebSocket subscription must contain between 1 and 100 symbols".into(),
         ));
     }
 
@@ -645,11 +602,9 @@ async fn send_update_and_ack(
     buffered_messages: &mut BufferedTextMessages,
     action: SubscriptionAction,
     authorization: Authorization,
-    subscription_id: SubscriptionId,
     symbols: Vec<String>,
-) -> Result<SubscriptionId, TiingoError> {
-    let command =
-        codec.subscription_update(action, authorization.clone(), subscription_id, symbols);
+) -> Result<(), TiingoError> {
+    let command = codec.command(action, authorization, symbols);
     let payload = serde_json::to_string(&command).map_err(|_| TiingoError::WebSocketProtocol {
         reason: "subscription update could not be encoded",
     })?;
@@ -688,7 +643,7 @@ struct BufferedTextMessage {
 
 #[derive(Default)]
 struct BufferedTextMessages {
-    messages: Vec<BufferedTextMessage>,
+    messages: VecDeque<BufferedTextMessage>,
     bytes: usize,
     overflowed: bool,
 }
@@ -702,19 +657,11 @@ async fn buffer_text_message(
     let message_bytes = payload
         .len()
         .saturating_add(std::mem::size_of::<BufferedTextMessage>());
-    let exceeds_bounds = {
-        let data = session.data.lock().await;
-        data.events
-            .len()
-            .saturating_add(buffered_messages.messages.len())
-            >= MAX_WEBSOCKET_QUEUE_EVENTS
-            || data
-                .queue_bytes
-                .saturating_add(buffered_messages.bytes)
-                .saturating_add(message_bytes)
-                > MAX_WEBSOCKET_QUEUE_BYTES
-    };
-    if exceeds_bounds {
+    let fits = session.data.lock().await.make_room(
+        buffered_messages.messages.len() + 1,
+        buffered_messages.bytes.saturating_add(message_bytes),
+    );
+    if !fits {
         buffered_messages.overflowed = true;
         set_status(session, SubscriptionStatus::DataGap).await;
         return Err(TiingoError::WebSocketProtocol {
@@ -722,7 +669,7 @@ async fn buffer_text_message(
         });
     }
     buffered_messages.bytes = buffered_messages.bytes.saturating_add(message_bytes);
-    buffered_messages.messages.push(BufferedTextMessage {
+    buffered_messages.messages.push_back(BufferedTextMessage {
         received_at,
         payload: payload.to_vec(),
     });
@@ -734,9 +681,13 @@ async fn publish_buffered_messages(
     codec: &ProtocolCodec,
     authorization: &Authorization,
     acknowledged_subscription_ids: &[SubscriptionId],
-    buffered_messages: BufferedTextMessages,
+    buffered_messages: &mut BufferedTextMessages,
 ) -> Result<(), TiingoError> {
-    for message in buffered_messages.messages {
+    if buffered_messages.overflowed {
+        return Ok(());
+    }
+    // A message leaves the buffer only after it is queued, so cancelling loses none.
+    while let Some(message) = buffered_messages.messages.front() {
         if matches!(
             queue_text_message(
                 session,
@@ -753,6 +704,7 @@ async fn publish_buffered_messages(
                 reason: "market-data queue overflowed while publishing an acknowledged update",
             });
         }
+        buffered_messages.messages.pop_front();
     }
     Ok(())
 }
@@ -868,17 +820,17 @@ async fn queue_text_message(
         })?
         .len();
     let single_event_poll_bytes = WORST_CASE_EMPTY_POLL_BYTES.saturating_add(event_bytes);
-    if single_event_poll_bytes > MAX_WEBSOCKET_POLL_BYTES
-        || data.events.len() >= MAX_WEBSOCKET_QUEUE_EVENTS
-        || data.queue_bytes.saturating_add(event_bytes) > MAX_WEBSOCKET_QUEUE_BYTES
-    {
+    if single_event_poll_bytes > MAX_WEBSOCKET_POLL_BYTES || !data.make_room(1, event_bytes) {
         drop(data);
         set_status(session, SubscriptionStatus::DataGap).await;
         return Ok(QueueOutcome::DataGap);
     }
     data.next_sequence += 1;
     data.queue_bytes += event_bytes;
-    data.events.push_back(event);
+    data.events.push_back(QueuedEvent {
+        event,
+        bytes: event_bytes,
+    });
     drop(data);
     session.notify.notify_waiters();
     Ok(QueueOutcome::Continue { refresh_liveness })
@@ -1006,32 +958,25 @@ fn map_socket_receive_error(error: WebSocketError) -> TiingoError {
     }
 }
 
-fn remember_subscription_id(
-    acknowledged_subscription_ids: &mut Vec<SubscriptionId>,
-    subscription_id: &SubscriptionId,
-) {
-    if !acknowledged_subscription_ids.contains(subscription_id) {
-        acknowledged_subscription_ids.push(subscription_id.clone());
-    }
-}
-
 fn message_identity(message: &ServerMessage) -> (Option<String>, Option<String>) {
-    match message {
-        ServerMessage::Market(MarketData::IexReference(update))
-        | ServerMessage::Market(MarketData::ConsolidatedReference(update)) => (
-            Some(update.vendor_timestamp.clone()),
-            Some(update.ticker.clone()),
-        ),
-        ServerMessage::Market(MarketData::IexTops(update)) => (
-            Some(update.vendor_timestamp.clone()),
-            Some(update.ticker.clone()),
-        ),
-        ServerMessage::Market(MarketData::ConsolidatedLiquidity(update)) => (
-            Some(update.vendor_timestamp.clone()),
-            Some(update.ticker.clone()),
-        ),
-        _ => (None, None),
-    }
+    let ServerMessage::Market(data) = message else {
+        return (None, None);
+    };
+    let (vendor_timestamp, ticker) = match data {
+        MarketData::IexReference(update) | MarketData::ConsolidatedReference(update) => {
+            (&update.vendor_timestamp, &update.ticker)
+        }
+        MarketData::IexTops(update) => (&update.vendor_timestamp, &update.ticker),
+        MarketData::ConsolidatedLiquidity(update) => (&update.vendor_timestamp, &update.ticker),
+        MarketData::CryptoQuote(update) => (&update.vendor_timestamp, &update.ticker),
+        MarketData::CryptoTrade(update) => (&update.vendor_timestamp, &update.ticker),
+        MarketData::ForexQuote(update) => (&update.vendor_timestamp, &update.ticker),
+        MarketData::BoatsQuote(update) => (&update.vendor_timestamp, &update.ticker),
+        MarketData::BoatsTrade(update) | MarketData::BoatsBreak(update) => {
+            (&update.vendor_timestamp, &update.ticker)
+        }
+    };
+    (Some(vendor_timestamp.clone()), Some(ticker.clone()))
 }
 
 async fn wait_for_update_ack(
@@ -1041,7 +986,7 @@ async fn wait_for_update_ack(
     buffered_messages: &mut BufferedTextMessages,
     clock: &dyn ReceiveClock,
     last_liveness: &mut Instant,
-) -> Result<SubscriptionId, TiingoError> {
+) -> Result<(), TiingoError> {
     loop {
         let message = socket
             .next()
@@ -1064,7 +1009,10 @@ async fn wait_for_update_ack(
                 };
                 match received.message {
                     ServerMessage::Information(information) => {
-                        return acknowledgement_result(information);
+                        match acknowledgement_result(information)? {
+                            Acknowledgement::Updated => return Ok(()),
+                            Acknowledgement::Subscribed(_) => continue,
+                        }
                     }
                     ServerMessage::Heartbeat(_) => {
                         *last_liveness = Instant::now();
@@ -1108,11 +1056,9 @@ async fn wait_for_update_ack(
     }
 }
 
-fn acknowledgement_result(
-    information: crate::websocket::protocol::Information,
-) -> Result<SubscriptionId, TiingoError> {
+fn acknowledgement_result(information: Information) -> Result<Acknowledgement, TiingoError> {
     match information.response.code {
-        200..=299 => Ok(information.subscription_id),
+        200..=299 => Ok(information.acknowledgement),
         401 => Err(TiingoError::Authentication {
             capability: CAPABILITY,
         }),
@@ -1142,7 +1088,12 @@ async fn wait_for_ack(
                 let received = codec.decode(payload.as_bytes(), chrono::Utc::now())?;
                 match received.message {
                     ServerMessage::Information(information) => {
-                        return acknowledgement_result(information);
+                        return match acknowledgement_result(information)? {
+                            Acknowledgement::Subscribed(subscription_id) => Ok(subscription_id),
+                            Acknowledgement::Updated => Err(TiingoError::WebSocketProtocol {
+                                reason: "first subscription acknowledgement had no subscription ID",
+                            }),
+                        };
                     }
                     ServerMessage::Heartbeat(_) => continue,
                     ServerMessage::Raw(raw) if raw.message_type == RawMessageType::Error => {
@@ -1261,16 +1212,10 @@ async fn close_socket(
     socket: &mut ClientSocket,
     codec: &ProtocolCodec,
     authorization: Authorization,
-    subscription_id: SubscriptionId,
     symbols: Vec<String>,
 ) {
     let cleanup = async {
-        let command = codec.subscription_update(
-            SubscriptionAction::Unsubscribe,
-            authorization,
-            subscription_id,
-            symbols,
-        );
+        let command = codec.command(SubscriptionAction::Unsubscribe, authorization, symbols);
         if let Ok(payload) = serde_json::to_string(&command) {
             let _ = socket.send(Message::text(payload)).await;
         }

@@ -53,6 +53,23 @@ impl BulkEodPrice {
     }
 }
 
+const BULK_EOD_COLUMNS: [&str; 14] = [
+    "date",
+    "ticker",
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "adjOpen",
+    "adjHigh",
+    "adjLow",
+    "adjClose",
+    "adjVolume",
+    "divCash",
+    "splitFactor",
+];
+
 impl TiingoClient {
     pub async fn get_stock_metadata(&self, ticker: &str) -> Result<serde_json::Value, TiingoError> {
         validate_path_segment(ticker)?;
@@ -100,7 +117,42 @@ impl TiingoClient {
         .await
     }
 
+    /// Fetch the latest EOD bar of every ticker.
     pub async fn get_bulk_eod_prices(&self) -> Result<serde_json::Value, TiingoError> {
+        self.get_bulk_eod_prices_with_options(None, None, None)
+            .await
+    }
+
+    /// Fetch one page of the latest EOD bars with selected fields.
+    /// Every page has the total row count and all tickers whose history needs a refresh.
+    pub async fn get_bulk_eod_prices_with_options(
+        &self,
+        columns: Option<&[String]>,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<serde_json::Value, TiingoError> {
+        if columns.is_some_and(|columns| {
+            columns.is_empty()
+                || columns
+                    .iter()
+                    .any(|column| !BULK_EOD_COLUMNS.contains(&column.as_str()))
+        }) {
+            return Err(TiingoError::Validation(format!(
+                "columns must contain one or more of: {}",
+                BULK_EOD_COLUMNS.join(", ")
+            )));
+        }
+        let columns = columns.map(|columns| {
+            BULK_EOD_COLUMNS
+                .into_iter()
+                .filter(|column| columns.iter().any(|selected| selected == column))
+                .collect::<Vec<_>>()
+        });
+        if limit == Some(0) {
+            return Err(TiingoError::Validation("limit must be at least 1".into()));
+        }
+        let first = offset.unwrap_or(0) as usize;
+        let limit = limit.map_or(usize::MAX, |limit| limit as usize);
         let csv = self
             .get_csv(
                 "bulk EOD prices",
@@ -110,28 +162,14 @@ impl TiingoClient {
             .await?;
         let mut prices = Vec::new();
         let mut history_refresh_tickers = Vec::new();
+        let mut total_rows = 0_usize;
         let mut reader = csv::ReaderBuilder::new()
             .has_headers(true)
             .from_reader(csv.as_bytes());
         let headers = reader.headers().map_err(|_| TiingoError::Decode {
             capability: "bulk EOD prices",
         })?;
-        for required in [
-            "date",
-            "ticker",
-            "open",
-            "high",
-            "low",
-            "close",
-            "volume",
-            "adjOpen",
-            "adjHigh",
-            "adjLow",
-            "adjClose",
-            "adjVolume",
-            "divCash",
-            "splitFactor",
-        ] {
+        for required in BULK_EOD_COLUMNS {
             if headers.iter().filter(|header| *header == required).count() != 1 {
                 return Err(TiingoError::Decode {
                     capability: "bulk EOD prices",
@@ -154,16 +192,22 @@ impl TiingoClient {
             if price.split_factor != 1.0 || price.div_cash > 0.0 {
                 history_refresh_tickers.push(price.ticker.clone());
             }
-            prices.push(
-                serde_json::to_value(price).map_err(|_| TiingoError::Decode {
+            if total_rows >= first && prices.len() < limit {
+                let mut price = serde_json::to_value(price).map_err(|_| TiingoError::Decode {
                     capability: "bulk EOD prices",
-                })?,
-            );
+                })?;
+                if let (Some(columns), Some(fields)) = (&columns, price.as_object_mut()) {
+                    fields.retain(|field, _| columns.contains(&field.as_str()));
+                }
+                prices.push(price);
+            }
+            total_rows += 1;
         }
 
         Ok(serde_json::json!({
             "prices": prices,
             "historyRefreshTickers": history_refresh_tickers,
+            "totalRows": total_rows,
         }))
     }
 

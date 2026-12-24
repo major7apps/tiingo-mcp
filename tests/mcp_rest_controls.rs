@@ -1,8 +1,11 @@
-use rmcp::{ServiceExt, model::CallToolRequestParams};
+#[path = "support/supported_tickers.rs"]
+mod supported_tickers;
+
+use rmcp::{ServiceExt, model::CallToolRequestParams, transport::async_rw::AsyncRwTransport};
 use serde_json::{Value, json};
 use tiingo_mcp::{
     client::TiingoClient,
-    config::{Config, RetryPolicy},
+    config::{Config, MAX_RESPONSE_BYTES, RetryPolicy},
     mcp::TiingoServer,
 };
 use wiremock::{
@@ -15,11 +18,16 @@ async fn call(name: &str, args: Value, upstream: &MockServer) -> rmcp::model::Ca
     let tiingo = TiingoClient::new(Config {
         api_key: Some("fixture-key".into()),
         base_url: upstream.uri().parse().unwrap(),
-        request_timeout: std::time::Duration::from_secs(1),
+        request_timeout: std::time::Duration::from_secs(10),
         retry: RetryPolicy::test(),
-        max_response_bytes: 8 * 1024 * 1024,
+        max_response_bytes: MAX_RESPONSE_BYTES,
     })
-    .unwrap();
+    .unwrap()
+    .with_supported_tickers_url(
+        format!("{}/supported_tickers.zip", upstream.uri())
+            .parse()
+            .unwrap(),
+    );
     let (input, output) = tokio::io::duplex(16 * 1024);
     let server = tokio::spawn(async move {
         TiingoServer::with_client(tiingo)
@@ -30,7 +38,10 @@ async fn call(name: &str, args: Value, upstream: &MockServer) -> rmcp::model::Ca
             .await
             .unwrap();
     });
-    let mut client = ().serve(output).await.unwrap();
+    let (read, write) = tokio::io::split(output);
+    // A result carries its data twice, so the largest ones pass rmcp's default 16 MiB client limit.
+    let transport = AsyncRwTransport::new(read, write).with_max_line_length(4 * MAX_RESPONSE_BYTES);
+    let mut client = ().serve(transport).await.unwrap();
     let result = client
         .call_tool(
             CallToolRequestParams::new(name.to_owned())
@@ -160,6 +171,76 @@ async fn documented_rest_controls_reach_the_exact_upstream_queries() {
             vec![],
         ),
         (
+            "get_iex_market_snapshot",
+            json!({"columns":["ticker","tngoLast"]}),
+            "/iex",
+            vec![("columns", "ticker,tngoLast")],
+        ),
+        (
+            "search_tiingo_assets",
+            json!({"isin":"us0378331005"}),
+            "/tiingo/utilities/search",
+            vec![("isin", "US0378331005")],
+        ),
+        (
+            "get_forex_quote",
+            json!({"ticker":"eurusd","legacy":true}),
+            "/tiingo/fx/eurusd/top",
+            vec![("legacy", "true")],
+        ),
+        (
+            "get_forex_quote",
+            json!({"ticker":"eurusd"}),
+            "/tiingo/fx/eurusd/top",
+            vec![],
+        ),
+        (
+            "get_forex_quotes",
+            json!({"tickers":["EURUSD","xauusd"],"legacy":false}),
+            "/tiingo/fx/top",
+            vec![("tickers", "eurusd,xauusd"), ("legacy", "false")],
+        ),
+        (
+            "get_forex_prices",
+            json!({"ticker":"eurusd","legacy":true}),
+            "/tiingo/fx/eurusd/prices",
+            vec![("legacy", "true")],
+        ),
+        (
+            "get_forex_metadata",
+            json!({"tickers":["AAPL"]}),
+            "/tiingo/fx",
+            vec![],
+        ),
+        (
+            "get_crypto_top_of_book",
+            json!({"tickers":["BTCUSD"]}),
+            "/tiingo/crypto/top",
+            vec![("tickers", "btcusd")],
+        ),
+        (
+            "get_crypto_top_of_book",
+            json!({"tickers":["btcusd","ethusd"],"exchanges":["GDAX"],"include_raw_exchange_data":true}),
+            "/tiingo/crypto/top",
+            vec![
+                ("tickers", "btcusd,ethusd"),
+                ("exchanges", "GDAX"),
+                ("includeRawExchangeData", "true"),
+            ],
+        ),
+        (
+            "get_crypto_quote",
+            json!({"tickers":"btcusd","include_raw_exchange_data":true}),
+            "/tiingo/crypto/prices",
+            vec![("tickers", "btcusd"), ("includeRawExchangeData", "true")],
+        ),
+        (
+            "get_crypto_prices",
+            json!({"tickers":"btcusd","include_raw_exchange_data":false}),
+            "/tiingo/crypto/prices",
+            vec![("tickers", "btcusd"), ("includeRawExchangeData", "false")],
+        ),
+        (
             "get_equity_realtime_snapshot",
             json!({"tickers":["AAPL","SPY"]}),
             "/tiingo/equity/intraday",
@@ -244,6 +325,25 @@ async fn invalid_rest_controls_fail_before_any_upstream_request() {
             json!({"tickers":"btcusd","exchanges":vec!["BINANCE";101]}),
         ),
         ("get_stock_prices", json!({"ticker":"AAPL","columns":[]})),
+        ("get_iex_market_snapshot", json!({"columns":[]})),
+        ("search_tiingo_assets", json!({})),
+        (
+            "search_tiingo_assets",
+            json!({"query":"AAPL","isin":"US0378331005"}),
+        ),
+        (
+            "search_tiingo_assets",
+            json!({"isin":"US0378331005","limit":1}),
+        ),
+        ("search_tiingo_assets", json!({"isin":"AAPL"})),
+        ("get_forex_metadata", json!({"tickers":[]})),
+        ("get_crypto_top_of_book", json!({"tickers":[]})),
+        (
+            "get_crypto_top_of_book",
+            json!({"tickers":["btcusd"],"exchanges":[]}),
+        ),
+        ("get_supported_tickers", json!({"exchange":""})),
+        ("get_supported_tickers", json!({"limit":1001})),
     ];
     for (name, args) in [
         ("get_stock_prices", json!({"ticker":"AAPL","sort":""})),
@@ -426,7 +526,7 @@ async fn response_size_failure_survives_the_csv_mcp_boundary() {
     let upstream = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/tiingo/daily/prices"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'x'; 8 * 1024 * 1024 + 1]))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'x'; MAX_RESPONSE_BYTES + 1]))
         .expect(1)
         .mount(&upstream)
         .await;
@@ -436,4 +536,136 @@ async fn response_size_failure_survives_the_csv_mcp_boundary() {
         result.structured_content.unwrap()["error"]["kind"],
         "response_too_large"
     );
+}
+
+/// Return everything a client can see in one result.
+fn visible(result: &rmcp::model::CallToolResult) -> String {
+    serde_json::to_string(result).unwrap()
+}
+
+#[tokio::test]
+async fn supported_tickers_cross_the_mcp_boundary_as_one_filtered_page() {
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/supported_tickers.zip"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_bytes(supported_tickers::archive(
+                "supported_tickers.csv",
+                supported_tickers::CSV.as_bytes(),
+            )),
+        )
+        .expect(1)
+        .mount(&upstream)
+        .await;
+
+    let result = call(
+        "get_supported_tickers",
+        json!({"exchange":"NASDAQ","asset_type":"Stock","price_currency":"USD","ticker_prefix":"m","limit":10,"offset":0}),
+        &upstream,
+    )
+    .await;
+
+    assert_eq!(result.is_error, Some(false), "{result:?}");
+    let expected = json!({
+        "totalMatches": 1,
+        "limit": 10,
+        "offset": 0,
+        "tickers": [{
+            "ticker": "MSFT",
+            "exchange": "NASDAQ",
+            "assetType": "Stock",
+            "priceCurrency": "USD",
+            "startDate": "1986-03-13",
+            "endDate": "2026-12-23"
+        }]
+    });
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.content[0].as_text().unwrap().text).unwrap(),
+        expected
+    );
+    assert_eq!(result.structured_content.unwrap()["data"], expected);
+    let request = &upstream.received_requests().await.unwrap()[0];
+    assert!(!request.headers.contains_key("authorization"));
+}
+
+#[tokio::test]
+async fn connection_check_reports_a_rejected_key_that_tiingo_answers_with_http_200() {
+    for (message, kind) in [
+        ("You successfully sent a request", None),
+        ("Auth Token was not correct", Some("authentication")),
+        ("Unexpected fixture-key message", Some("decode")),
+    ] {
+        let upstream = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/test/"))
+            .and(wiremock::matchers::header(
+                "content-type",
+                "application/json",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"message": message})))
+            .expect(1)
+            .mount(&upstream)
+            .await;
+
+        let result = call("check_tiingo_connection", json!({}), &upstream).await;
+
+        assert!(!visible(&result).contains("fixture-key"), "{message}");
+        assert_eq!(result.is_error, Some(kind.is_some()), "{message}");
+        let content = result.structured_content.unwrap();
+        match kind {
+            Some(kind) => assert_eq!(content["error"]["kind"], kind, "{message}"),
+            None => assert_eq!(content["data"]["message"], message),
+        }
+    }
+}
+
+/// Tiingo puts the caller's API key in every bulk news link, so no result or error may repeat it.
+#[tokio::test]
+async fn bulk_news_links_never_expose_the_api_key() {
+    let link = "https://api.tiingo.com/tiingo/news/bulk_download/7?token=fixture-key";
+    let row = json!({
+        "id": 7,
+        "url": link,
+        "filename": "news.json.gz",
+        "batchType": "base",
+        "startDate": "2026-01-01",
+        "endDate": "2026-02-01",
+        "fileSizeCompressed": 10,
+        "fileSizeUncompressed": 100
+    });
+    for (status, body, kind) in [
+        (200, json!([row]).to_string(), None),
+        (200, row.to_string(), Some("decode")),
+        (200, json!([link]).to_string(), Some("decode")),
+        (200, format!("[{{\"url\":\"{link}\""), Some("decode")),
+        (403, row.to_string(), Some("entitlement")),
+        (418, row.to_string(), Some("upstream")),
+        (
+            500,
+            format!("{}{link}", "x".repeat(2_030)),
+            Some("upstream"),
+        ),
+    ] {
+        let upstream = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/tiingo/news/bulk_download"))
+            .respond_with(ResponseTemplate::new(status).set_body_string(body))
+            .mount(&upstream)
+            .await;
+
+        let result = call("get_news_bulk_files", json!({}), &upstream).await;
+
+        let seen = visible(&result);
+        assert!(!seen.contains("fixture-key"), "{status}: {seen}");
+        assert_eq!(result.is_error, Some(kind.is_some()), "{status}: {seen}");
+        let content = result.structured_content.unwrap();
+        match kind {
+            Some(kind) => assert_eq!(content["error"]["kind"], kind, "{status}"),
+            None => {
+                let mut expected = row.clone();
+                expected.as_object_mut().unwrap().remove("url");
+                assert_eq!(content["data"], json!([expected]));
+            }
+        }
+    }
 }

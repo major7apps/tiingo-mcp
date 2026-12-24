@@ -215,7 +215,7 @@ async fn initialize_discover_and_cancel() -> anyhow::Result<Duration> {
     assert!(discovery.capabilities.resources.is_some());
     assert!(discovery.capabilities.prompts.is_some());
     let tools = client.list_tools(None).await?.tools;
-    assert_eq!(tools.len(), 38);
+    assert_eq!(tools.len(), 43);
     assert!(tools.iter().any(|tool| tool.name == "get_ticker_metadata"));
     assert!(
         tools
@@ -270,7 +270,7 @@ async fn stdio_eof_shuts_down_an_active_market_data_worker() -> anyhow::Result<(
         serde_json::json!({
             "eventName": "unsubscribe",
             "authorization": "stdio-ws-secret",
-            "eventData": {"subscriptionId": 71, "tickers": ["AAPL"]}
+            "eventData": {"thresholdLevel": 6, "tickers": ["AAPL"]}
         })
     );
     assert_protocol_only(&stdout);
@@ -309,7 +309,7 @@ async fn stdio_initialization_connection_loss_shuts_down_existing_workers() -> a
         serde_json::json!({
             "eventName": "unsubscribe",
             "authorization": "stdio-init-secret",
-            "eventData": {"subscriptionId": 71, "tickers": ["AAPL"]}
+            "eventData": {"thresholdLevel": 6, "tickers": ["AAPL"]}
         })
     );
     assert_protocol_only(&stdout);

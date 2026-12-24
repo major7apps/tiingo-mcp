@@ -18,9 +18,9 @@ use tiingo_mcp::websocket::{
         StartRequest, SubscriptionStatus, TerminalErrorKind, TiingoConnector, UpdateRequest,
     },
 };
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{
-    accept_async,
+    WebSocketStream, accept_async,
     tungstenite::{
         Message,
         protocol::frame::{
@@ -817,6 +817,7 @@ async fn queue_overflow_is_terminal_data_gap_and_never_silently_drops() {
         .await
         .expect("bind mock WebSocket server");
     let endpoint = format!("ws://{}", listener.local_addr().expect("listener address"));
+    let (cursor_sent, cursor_received) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept client");
         let mut socket = accept_async(stream).await.expect("WebSocket handshake");
@@ -836,6 +837,7 @@ async fn queue_overflow_is_terminal_data_gap_and_never_silently_drops() {
             ))
             .await
             .expect("send acknowledgement");
+        cursor_received.await.expect("early cursor was polled");
         for index in 0..=2_048 {
             socket
                 .send(Message::text(
@@ -869,14 +871,25 @@ async fn queue_overflow_is_terminal_data_gap_and_never_silently_drops() {
         .await
         .expect("subscription starts");
 
+    // A cursor beyond the newest event cannot confirm events that have not arrived.
+    registry
+        .poll_with_bounds(&started.id, 2_048, 256, Duration::ZERO)
+        .await
+        .expect("early cursor is accepted");
+    cursor_sent.send(()).expect("release market messages");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(30), server)
+            .await
+            .expect("event overflow closes the socket")
+            .expect("mock server exits")
+    );
+
     let terminal = registry
         .poll(&started.id, 2_048)
         .await
         .expect("terminal state remains inspectable");
     assert_eq!(terminal.state, SubscriptionStatus::DataGap);
     assert!(terminal.events.is_empty());
-    assert!(server.await.expect("mock server exits"));
-
     let retained = registry
         .poll(&started.id, 0)
         .await
@@ -1031,7 +1044,7 @@ async fn update_ack_keeps_published_replay_bytes_and_duplicate_classification_st
             .send(Message::text(
                 json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": 5},
+                    "data": {"thresholdLevel": "6", "tickers": ["aapl", "msft"]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -1103,7 +1116,7 @@ async fn update_ack_keeps_published_replay_bytes_and_duplicate_classification_st
 }
 
 #[tokio::test]
-async fn update_serializes_remove_then_add_with_each_acknowledged_subscription_id() {
+async fn update_sends_remove_then_add_with_the_threshold_and_no_subscription_id() {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind mock WebSocket server");
@@ -1140,14 +1153,14 @@ async fn update_serializes_remove_then_add_with_each_acknowledged_subscription_i
             json!({
                 "eventName": "unsubscribe",
                 "authorization": "test-key",
-                "eventData": {"subscriptionId": "initial-secret", "tickers": ["MSFT"]}
+                "eventData": {"thresholdLevel": 6, "tickers": ["MSFT"]}
             })
         );
         socket
             .send(Message::text(
                 json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": "after-remove-secret"},
+                    "data": {"thresholdLevel": "6", "tickers": ["aapl"]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -1167,14 +1180,14 @@ async fn update_serializes_remove_then_add_with_each_acknowledged_subscription_i
             json!({
                 "eventName": "subscribe",
                 "authorization": "test-key",
-                "eventData": {"subscriptionId": "after-remove-secret", "tickers": ["NVDA"]}
+                "eventData": {"thresholdLevel": 6, "tickers": ["NVDA"]}
             })
         );
         socket
             .send(Message::text(
                 json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": "after-add-secret"},
+                    "data": {"thresholdLevel": "6", "tickers": ["aapl", "nvda"]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -1215,8 +1228,6 @@ async fn update_serializes_remove_then_add_with_each_acknowledged_subscription_i
     assert_eq!(updated.symbols, vec!["AAPL", "NVDA"]);
     let debug = format!("{updated:?}");
     assert!(!debug.contains("initial-secret"));
-    assert!(!debug.contains("after-remove-secret"));
-    assert!(!debug.contains("after-add-secret"));
 
     registry.shutdown().await;
     server.await.expect("mock server exits cleanly");
@@ -1436,7 +1447,7 @@ async fn stop_unsubscribes_closes_joins_and_is_idempotent() {
             json!({
                 "eventName": "unsubscribe",
                 "authorization": "test-key",
-                "eventData": {"subscriptionId": "stop-secret", "tickers": ["AAPL"]}
+                "eventData": {"thresholdLevel": 6, "tickers": ["AAPL"]}
             })
         );
         matches!(socket.next().await, Some(Ok(Message::Close(_))) | None)
@@ -2694,7 +2705,7 @@ async fn update_preserves_market_data_that_arrives_before_its_acknowledgement() 
             .send(Message::text(
                 json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": 51},
+                    "data": {"thresholdLevel": "6", "tickers": ["aapl", "msft"]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -2781,15 +2792,15 @@ async fn concurrent_poll_waits_for_update_ack_before_publishing_interleaved_data
             .send(Message::text(
                 json!({
                     "messageType": "U",
-                    "futureId": "updated-upstream-secret",
+                    "echoedId": "initial-upstream-id",
                     "nested": {
-                        "updated-upstream-secret": "updated-upstream-secret"
+                        "initial-upstream-id": "initial-upstream-id"
                     }
                 })
                 .to_string(),
             ))
             .await
-            .expect("send interleaved event containing the future acknowledgement ID");
+            .expect("send interleaved event containing the upstream ID");
         event_sent
             .send(())
             .expect("signal interleaved event was sent");
@@ -2798,7 +2809,7 @@ async fn concurrent_poll_waits_for_update_ack_before_publishing_interleaved_data
             .send(Message::text(
                 json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": "updated-upstream-secret"},
+                    "data": {"thresholdLevel": "6", "tickers": []},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -2820,7 +2831,7 @@ async fn concurrent_poll_waits_for_update_ack_before_publishing_interleaved_data
             .send(Message::text(
                 json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": "final-upstream-id"},
+                    "data": {"thresholdLevel": "6", "tickers": ["msft"]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -2870,7 +2881,7 @@ async fn concurrent_poll_waits_for_update_ack_before_publishing_interleaved_data
         tokio::time::timeout(Duration::from_millis(500), &mut poll)
             .await
             .is_err(),
-        "interleaved data remains private until its acknowledgement ID is known"
+        "interleaved data remains private until its update is acknowledged"
     );
     release_ack
         .send(())
@@ -2889,7 +2900,7 @@ async fn concurrent_poll_waits_for_update_ack_before_publishing_interleaved_data
         .expect("poll succeeds after acknowledgement");
     let serialized = serde_json::to_string(&poll).expect("serialize poll result");
     assert_eq!(poll.events.len(), 1);
-    assert!(!serialized.contains("updated-upstream-secret"));
+    assert!(!serialized.contains("initial-upstream-id"));
     assert!(
         !update.is_finished(),
         "sanitized data is poll-visible before the full update completes"
@@ -3005,10 +3016,6 @@ async fn private_update_buffer_shares_the_queue_event_bound_without_dropping_pri
             )
             .await
     });
-    let poll_registry = registry.clone();
-    let poll_id = started.id.clone();
-    let terminal_poll =
-        tokio::spawn(async move { poll_registry.poll(&poll_id, prior_sequence).await });
     burst_finished.await.expect("server sent buffered burst");
     let error = tokio::time::timeout(Duration::from_secs(1), &mut update)
         .await
@@ -3016,10 +3023,10 @@ async fn private_update_buffer_shares_the_queue_event_bound_without_dropping_pri
         .expect("update task joins")
         .expect_err("private buffer overflow rejects the update");
     assert_eq!(error.payload().kind, "websocket_protocol");
-    let first_terminal = terminal_poll
+    let first_terminal = registry
+        .poll(&started.id, prior_sequence)
         .await
-        .expect("terminal poll task joins")
-        .expect("concurrent terminal poll succeeds");
+        .expect("terminal poll succeeds");
     let replayed_terminal = registry
         .poll(&started.id, prior_sequence)
         .await
@@ -3091,7 +3098,7 @@ async fn data_received_while_waiting_for_update_ack_refreshes_liveness() {
             .send(Message::text(
                 json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": 65},
+                    "data": {"thresholdLevel": "6", "tickers": ["aapl", "msft"]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -3373,17 +3380,14 @@ async fn acknowledged_remove_survives_add_failure_and_reconnect() {
             json!({
                 "eventName": "unsubscribe",
                 "authorization": "test-key",
-                "eventData": {
-                    "subscriptionId": "partial-initial-id",
-                    "tickers": ["AAPL"]
-                }
+                "eventData": {"thresholdLevel": 6, "tickers": ["AAPL"]}
             })
         );
         socket
             .send(Message::text(
                 json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": "partial-remove-id"},
+                    "data": {"thresholdLevel": "6", "tickers": ["msft"]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -3403,7 +3407,7 @@ async fn acknowledged_remove_survives_add_failure_and_reconnect() {
             json!({
                 "eventName": "subscribe",
                 "authorization": "test-key",
-                "eventData": {"subscriptionId": "partial-remove-id", "tickers": ["NVDA"]}
+                "eventData": {"thresholdLevel": 6, "tickers": ["NVDA"]}
             })
         );
         socket
@@ -3466,17 +3470,14 @@ async fn acknowledged_remove_survives_add_failure_and_reconnect() {
             json!({
                 "eventName": "subscribe",
                 "authorization": "test-key",
-                "eventData": {
-                    "subscriptionId": "partial-reconnect-id",
-                    "tickers": ["AAPL"]
-                }
+                "eventData": {"thresholdLevel": 6, "tickers": ["AAPL"]}
             })
         );
         socket
             .send(Message::text(
                 json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": "partial-restored-id"},
+                    "data": {"thresholdLevel": "6", "tickers": ["msft", "aapl"]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -3595,17 +3596,14 @@ async fn sole_symbol_remove_ack_with_add_failure_never_reconnects_empty() {
             json!({
                 "eventName": "unsubscribe",
                 "authorization": "test-key",
-                "eventData": {
-                    "subscriptionId": "sole-initial-id",
-                    "tickers": ["AAPL"]
-                }
+                "eventData": {"thresholdLevel": 6, "tickers": ["AAPL"]}
             })
         );
         socket
             .send(Message::text(
                 json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": "sole-remove-id"},
+                    "data": {"thresholdLevel": "6", "tickers": []},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -3625,7 +3623,7 @@ async fn sole_symbol_remove_ack_with_add_failure_never_reconnects_empty() {
             json!({
                 "eventName": "subscribe",
                 "authorization": "test-key",
-                "eventData": {"subscriptionId": "sole-remove-id", "tickers": ["MSFT"]}
+                "eventData": {"thresholdLevel": 6, "tickers": ["MSFT"]}
             })
         );
         socket
@@ -3813,7 +3811,7 @@ async fn shutdown_cancels_inflight_update_io_before_the_acknowledgement_deadline
             .send(Message::text(
                 json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": "late-update-id"},
+                    "data": {"thresholdLevel": "6", "tickers": ["aapl", "msft"]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -3908,7 +3906,7 @@ async fn stop_cancels_inflight_update_io_before_the_acknowledgement_deadline() {
             .send(Message::text(
                 json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": "stop-remove-id"},
+                    "data": {"thresholdLevel": "6", "tickers": ["msft"]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -3926,7 +3924,7 @@ async fn stop_cancels_inflight_update_io_before_the_acknowledgement_deadline() {
             .send(Message::text(
                 json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": "late-stop-update-id"},
+                    "data": {"thresholdLevel": "6", "tickers": ["msft", "nvda"]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -4111,37 +4109,47 @@ async fn retained_events_redact_every_acknowledged_upstream_id_from_all_fields()
             .await
             .expect("send initial acknowledgement");
         socket
+            .send(Message::Close(None))
+            .await
+            .expect("disconnect initial socket");
+        drop(socket);
+
+        let (stream, _) = listener.accept().await.expect("accept reconnect");
+        let mut socket = accept_async(stream)
+            .await
+            .expect("reconnect WebSocket handshake");
+        socket
             .next()
             .await
-            .expect("update command")
-            .expect("valid update command");
-        let mut event = json!({
-            "messageType": "A",
-            "service": "iex",
-            "data": ["initial-upstream-secret", "updated-upstream-secret", 100.0],
-            "nested": {
-                "updated-upstream-secret": "test-key plus initial-upstream-secret"
-            }
-        });
-        event.as_object_mut().expect("event is an object").insert(
-            "prefix-initial-upstream-secret-suffix".into(),
-            json!(["updated-upstream-secret", "test-key"]),
-        );
-        socket
-            .send(Message::text(event.to_string()))
-            .await
-            .expect("send secret-bearing market event before acknowledgement");
+            .expect("fresh subscribe")
+            .expect("valid fresh subscribe");
         socket
             .send(Message::text(
                 json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": "updated-upstream-secret"},
-                    "response": {"code": 200, "message": "updated"}
+                    "data": {"subscriptionId": "second-upstream-secret"},
+                    "response": {"code": 200, "message": "subscribed"}
                 })
                 .to_string(),
             ))
             .await
-            .expect("send update acknowledgement");
+            .expect("send reconnect acknowledgement");
+        let mut event = json!({
+            "messageType": "A",
+            "service": "iex",
+            "data": ["initial-upstream-secret", "second-upstream-secret", 100.0],
+            "nested": {
+                "second-upstream-secret": "test-key plus initial-upstream-secret"
+            }
+        });
+        event.as_object_mut().expect("event is an object").insert(
+            "prefix-initial-upstream-secret-suffix".into(),
+            json!(["second-upstream-secret", "test-key"]),
+        );
+        socket
+            .send(Message::text(event.to_string()))
+            .await
+            .expect("send secret-bearing market event");
         while let Some(message) = socket.next().await {
             if matches!(message, Ok(Message::Close(_))) {
                 break;
@@ -4160,17 +4168,6 @@ async fn retained_events_redact_every_acknowledged_upstream_id_from_all_fields()
         })
         .await
         .expect("subscription starts");
-    registry
-        .update(
-            &started.id,
-            UpdateRequest {
-                add_symbols: vec!["MSFT".into()],
-                remove_symbols: vec![],
-                threshold_level: None,
-            },
-        )
-        .await
-        .expect("subscription update succeeds");
     let poll = registry
         .poll(&started.id, 0)
         .await
@@ -4181,7 +4178,7 @@ async fn retained_events_redact_every_acknowledged_upstream_id_from_all_fields()
     for secret in [
         "test-key",
         "initial-upstream-secret",
-        "updated-upstream-secret",
+        "second-upstream-secret",
     ] {
         assert!(
             !serialized.contains(secret),
@@ -4717,7 +4714,7 @@ async fn redaction_growth_data_gap_preserves_prior_exact_cursor_replay() {
             .send(Message::text(
                 json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": "initial-id"},
+                    "data": {"subscriptionId": "id"},
                     "response": {"code": 200, "message": "subscribed"}
                 })
                 .to_string(),
@@ -4755,7 +4752,7 @@ async fn redaction_growth_data_gap_preserves_prior_exact_cursor_replay() {
             .send(Message::text(
                 json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": "id"},
+                    "data": {"thresholdLevel": "6", "tickers": ["aapl", "msft"]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -5154,7 +5151,7 @@ async fn aggregate_queue_byte_overflow_is_terminal_data_gap_without_reconnect() 
 }
 
 #[tokio::test]
-async fn successful_reconnect_uses_fresh_subscribe_and_new_acknowledged_upstream_id() {
+async fn successful_reconnect_uses_fresh_subscribe_and_accepts_later_updates() {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind mock WebSocket server");
@@ -5239,17 +5236,14 @@ async fn successful_reconnect_uses_fresh_subscribe_and_new_acknowledged_upstream
             json!({
                 "eventName": "subscribe",
                 "authorization": "test-key",
-                "eventData": {
-                    "subscriptionId": "new-upstream-id",
-                    "tickers": ["MSFT"]
-                }
+                "eventData": {"thresholdLevel": 6, "tickers": ["MSFT"]}
             })
         );
         socket
             .send(Message::text(
                 json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": "updated-upstream-id"},
+                    "data": {"thresholdLevel": "6", "tickers": ["aapl", "msft"]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -5312,7 +5306,6 @@ async fn successful_reconnect_uses_fresh_subscribe_and_new_acknowledged_upstream
     let snapshots = format!("{started:?} {post_reconnect:?} {updated:?}");
     assert!(!snapshots.contains("old-upstream-id"));
     assert!(!snapshots.contains("new-upstream-id"));
-    assert!(!snapshots.contains("updated-upstream-id"));
     assert!(requested_delays.try_recv().is_err());
 
     registry.shutdown().await;
@@ -5673,4 +5666,588 @@ async fn malformed_wire_utf8_during_update_ack_is_terminal() {
 #[tokio::test]
 async fn malformed_wire_utf8_during_recovery_ack_is_terminal() {
     assert_malformed_wire_is_terminal(&[0x81, 0x01, 0xff], MalformedWirePhase::RecoveryAck).await;
+}
+
+/// Accept one client and acknowledge its subscribe command, which is returned with the socket.
+async fn accept_subscriber(listener: &TcpListener) -> (WebSocketStream<TcpStream>, Value) {
+    let (stream, _) = listener.accept().await.expect("accept client");
+    let mut socket = accept_async(stream).await.expect("WebSocket handshake");
+    let command = next_command(&mut socket).await;
+    send_json(
+        &mut socket,
+        json!({
+            "messageType": "I",
+            "data": {"subscriptionId": 66587168},
+            "response": {"code": 200, "message": "Success"}
+        }),
+    )
+    .await;
+    (socket, command)
+}
+
+async fn next_command(socket: &mut WebSocketStream<TcpStream>) -> Value {
+    let command = socket
+        .next()
+        .await
+        .expect("client command")
+        .expect("valid client command");
+    serde_json::from_str(command.to_text().expect("text command")).expect("JSON command")
+}
+
+async fn send_json(socket: &mut WebSocketStream<TcpStream>, message: Value) {
+    socket
+        .send(Message::text(message.to_string()))
+        .await
+        .expect("send server message");
+}
+
+/// Keep the socket open until the client closes it.
+async fn drain_until_close(mut socket: WebSocketStream<TcpStream>) {
+    while let Some(message) = socket.next().await {
+        if matches!(message, Ok(Message::Close(_)) | Err(_)) {
+            break;
+        }
+    }
+}
+
+fn iex_reference(milliseconds: usize, price: f64) -> Value {
+    json!({
+        "messageType": "A",
+        "service": "iex",
+        "data": [
+            format!("2026-08-25T14:00:{:02}.{:03}Z", milliseconds / 1000, milliseconds % 1000),
+            "aapl",
+            price
+        ]
+    })
+}
+
+fn registry_for(service: Service, endpoint: &str) -> MarketDataRegistry {
+    let connector = TiingoConnector::with_endpoints("ws://127.0.0.1:1", "ws://127.0.0.1:1")
+        .and_then(|connector| connector.with_endpoint(service, endpoint))
+        .expect("mock endpoint is valid");
+    MarketDataRegistry::with_connector(Some("test-key".into()), connector)
+}
+
+fn start_request(service: Service, symbols: &[&str]) -> StartRequest {
+    StartRequest {
+        service,
+        symbols: symbols.iter().map(|symbol| (*symbol).to_owned()).collect(),
+        threshold_level: None,
+        confirm_iex_market_data_agreement: false,
+    }
+}
+
+fn add_msft() -> UpdateRequest {
+    UpdateRequest {
+        add_symbols: vec!["MSFT".into()],
+        remove_symbols: vec![],
+        threshold_level: None,
+    }
+}
+
+/// Follow the cursor until `last_sequence`, as a client that polls promptly does.
+async fn poll_through(
+    registry: &MarketDataRegistry,
+    session_id: &str,
+    mut after_sequence: u64,
+    last_sequence: u64,
+) -> Vec<MarketDataEvent> {
+    let mut events = Vec::new();
+    while after_sequence < last_sequence {
+        let polled = registry
+            .poll(session_id, after_sequence)
+            .await
+            .expect("cursor poll succeeds");
+        assert_eq!(polled.state, SubscriptionStatus::Active);
+        after_sequence = polled.events.last().expect("poll returns events").sequence;
+        events.extend(polled.events);
+    }
+    events
+}
+
+#[tokio::test]
+async fn service_without_a_test_endpoint_never_falls_back_to_tiingo() {
+    let connector = TiingoConnector::with_endpoints("ws://127.0.0.1:1", "ws://127.0.0.1:1")
+        .expect("loopback endpoints are valid");
+    let registry = MarketDataRegistry::with_connector(Some("test-key".into()), connector);
+
+    for service in [Service::Crypto, Service::Forex, Service::Boats] {
+        let error = registry
+            .start(start_request(service, &["btcusd"]))
+            .await
+            .expect_err("a service without an endpoint cannot connect");
+        assert_eq!(error.payload().kind, "configuration");
+    }
+}
+
+#[tokio::test]
+async fn crypto_forex_and_boats_deliver_identified_events_with_order_flags() {
+    const EARLIER: &str = "2026-12-24T20:45:29.657000+00:00";
+    const LATER: &str = "2026-12-24T20:45:30.327630+00:00";
+    for (service, wire_service, level, symbols, normalized, data) in [
+        (
+            Service::Crypto,
+            "crypto_data",
+            5,
+            ["BTCUSD", "tngospmkreth"],
+            ["btcusd", "tngospmkreth"],
+            (|time| json!(["T", "btcusd", time, "gdax", 0.5, 48384.77])) as fn(&str) -> Value,
+        ),
+        (
+            Service::Forex,
+            "fx",
+            4,
+            ["eurusd", "US10YUSD"],
+            ["eurusd", "us10yusd"],
+            |time| json!(["Q", "eurusd", time, 1e6, 1.08, 1.085, 1e6, 1.09]),
+        ),
+        (
+            Service::Boats,
+            "boats",
+            3,
+            ["SPY", "BRK-A"],
+            ["spy", "brk-a"],
+            |time| json!(["T", time, 1, "spy", 690.5, 100, "@", "F", "", ""]),
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+        let endpoint = format!("ws://{}", listener.local_addr().expect("listener address"));
+        let server = tokio::spawn(async move {
+            let (mut socket, command) = accept_subscriber(&listener).await;
+            for time in [LATER, LATER, EARLIER] {
+                send_json(
+                    &mut socket,
+                    json!({"messageType": "A", "service": wire_service, "data": data(time)}),
+                )
+                .await;
+            }
+            drain_until_close(socket).await;
+            command
+        });
+        let registry = registry_for(service, &endpoint);
+        let started = registry
+            .start(start_request(service, &symbols))
+            .await
+            .expect("subscription starts");
+        let events = poll_through(&registry, &started.id, 0, 3).await;
+
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| (
+                    event.vendor_timestamp.as_deref().expect("vendor timestamp"),
+                    event.duplicate,
+                    event.out_of_order
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (LATER, false, false),
+                (LATER, true, false),
+                (EARLIER, false, true)
+            ]
+        );
+        assert!(
+            events
+                .iter()
+                .all(|event| event.symbol.as_deref() == Some(normalized[0]))
+        );
+        registry.shutdown().await;
+        assert_eq!(
+            server.await.expect("mock server exits"),
+            json!({
+                "eventName": "subscribe",
+                "authorization": "test-key",
+                "eventData": {"thresholdLevel": level, "tickers": normalized}
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn boats_without_the_add_on_fails_start_as_entitlement() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let endpoint = format!("ws://{}", listener.local_addr().expect("listener address"));
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.expect("accept client");
+        let mut socket = accept_async(stream).await.expect("WebSocket handshake");
+        next_command(&mut socket).await;
+        send_json(
+            &mut socket,
+            json!({
+                "response": {"code": 403, "message": "Not authorized for service: boats"},
+                "messageType": "E"
+            }),
+        )
+        .await;
+        drain_until_close(socket).await;
+    });
+    let registry = registry_for(Service::Boats, &endpoint);
+
+    let error = registry
+        .start(start_request(Service::Boats, &["spy"]))
+        .await
+        .expect_err("a missing add-on fails start");
+
+    assert_eq!(error.payload().kind, "entitlement");
+    assert!(error.payload().message.contains("the live boats feed"));
+    server.await.expect("mock server exits");
+}
+
+#[tokio::test]
+async fn only_a_reply_with_the_current_tickers_confirms_an_update() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let endpoint = format!("ws://{}", listener.local_addr().expect("listener address"));
+    let (early_replies_sent, early_replies) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = accept_subscriber(&listener).await;
+        next_command(&mut socket).await;
+        for message in [
+            json!({
+                "messageType": "I",
+                "data": {"subscriptionId": 66587169},
+                "response": {"code": 200, "message": "Success"}
+            }),
+            json!({"messageType": "H", "response": {"code": 200, "message": "HeartBeat"}}),
+            iex_reference(0, 101.0),
+        ] {
+            send_json(&mut socket, message).await;
+        }
+        early_replies_sent.send(()).expect("record early replies");
+        released.await.expect("release confirmation");
+        send_json(
+            &mut socket,
+            json!({
+                "messageType": "I",
+                "data": {"thresholdLevel": "6", "tickers": ["aapl", "msft"]},
+                "response": {"code": 200, "message": "Success"}
+            }),
+        )
+        .await;
+        drain_until_close(socket).await;
+    });
+    let registry = registry_for(Service::Iex, &endpoint);
+    let started = registry
+        .start(start_request(Service::Iex, &["AAPL"]))
+        .await
+        .expect("subscription starts");
+    let update_registry = registry.clone();
+    let update_id = started.id.clone();
+    let update = tokio::spawn(async move { update_registry.update(&update_id, add_msft()).await });
+
+    early_replies.await.expect("server sent early replies");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !update.is_finished(),
+        "a subscribe reply is not a confirmation"
+    );
+    let pending = registry
+        .poll_with_bounds(&started.id, 0, 256, Duration::ZERO)
+        .await
+        .expect("poll during the update succeeds");
+    assert!(
+        pending.events.is_empty(),
+        "events wait for the confirmation"
+    );
+
+    release.send(()).expect("release confirmation");
+    let updated = update
+        .await
+        .expect("update task joins")
+        .expect("update is confirmed");
+    assert_eq!(updated.symbols, ["AAPL", "MSFT"]);
+    assert_eq!(poll_through(&registry, &started.id, 0, 1).await.len(), 1);
+
+    registry.shutdown().await;
+    server.await.expect("mock server exits");
+}
+
+#[tokio::test]
+async fn rejected_update_is_an_error_and_ends_the_subscription() {
+    for (code, message, expected_kind, terminal_error) in [
+        (
+            400,
+            "thresholdLevel not valid",
+            "websocket_protocol",
+            TerminalErrorKind::Protocol,
+        ),
+        (
+            403,
+            "Not authorized for service: iex",
+            "entitlement",
+            TerminalErrorKind::Entitlement,
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+        let endpoint = format!("ws://{}", listener.local_addr().expect("listener address"));
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = accept_subscriber(&listener).await;
+            next_command(&mut socket).await;
+            send_json(
+                &mut socket,
+                json!({"response": {"code": code, "message": message}, "messageType": "E"}),
+            )
+            .await;
+            drain_until_close(socket).await;
+        });
+        let registry = registry_for(Service::Iex, &endpoint);
+        let started = registry
+            .start(start_request(Service::Iex, &["AAPL"]))
+            .await
+            .expect("subscription starts");
+
+        let error = registry
+            .update(&started.id, add_msft())
+            .await
+            .expect_err("a rejected update is an error");
+        assert_eq!(error.payload().kind, expected_kind);
+        let terminal = registry
+            .poll(&started.id, 0)
+            .await
+            .expect("failed state remains inspectable");
+        assert_eq!(terminal.state, SubscriptionStatus::Failed);
+        assert_eq!(terminal.terminal_error, Some(terminal_error));
+        server.await.expect("mock server exits");
+    }
+}
+
+#[tokio::test]
+async fn confirmed_events_make_room_so_a_prompt_client_never_hits_the_event_bound() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let endpoint = format!("ws://{}", listener.local_addr().expect("listener address"));
+    let (confirmed, resume) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = accept_subscriber(&listener).await;
+        for index in 1..=2_048 {
+            send_json(&mut socket, iex_reference(index, index as f64)).await;
+        }
+        resume.await.expect("first events were confirmed");
+        // Repeat an event that has been dropped, then send one older than everything seen.
+        send_json(&mut socket, iex_reference(10, 10.0)).await;
+        send_json(&mut socket, iex_reference(0, 1.0)).await;
+        for index in 2_049..=2_546 {
+            send_json(&mut socket, iex_reference(index, index as f64)).await;
+        }
+        drain_until_close(socket).await;
+    });
+    let registry = registry_for(Service::Iex, &endpoint);
+    let started = registry
+        .start(start_request(Service::Iex, &["AAPL"]))
+        .await
+        .expect("subscription starts");
+    poll_through(&registry, &started.id, 0, 2_048).await;
+    registry
+        .poll_with_bounds(&started.id, 2_048, 256, Duration::ZERO)
+        .await
+        .expect("final cursor is confirmed");
+    confirmed.send(()).expect("release later events");
+
+    let events = poll_through(&registry, &started.id, 2_048, 2_548).await;
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event.sequence)
+            .collect::<Vec<_>>(),
+        (2_049..=2_548).collect::<Vec<_>>()
+    );
+    assert_eq!((events[0].duplicate, events[0].out_of_order), (true, true));
+    assert_eq!((events[1].duplicate, events[1].out_of_order), (false, true));
+    assert!(
+        events[2..]
+            .iter()
+            .all(|event| !event.duplicate && !event.out_of_order)
+    );
+
+    // Repeating a cursor returns the same events, even after later cursors were confirmed.
+    let replay = registry
+        .poll(&started.id, 2_048)
+        .await
+        .expect("repeated cursor replays");
+    assert!(replay.events == events[..replay.events.len()]);
+    // The queue holds the newest 2,048 events, so 501 is the oldest one left.
+    let oldest = registry
+        .poll(&started.id, 500)
+        .await
+        .expect("oldest retained cursor is valid");
+    assert_eq!(oldest.events[0].sequence, 501);
+    for cursor in [0, 499] {
+        let error = registry
+            .poll(&started.id, cursor)
+            .await
+            .expect_err("a dropped cursor is never a silent gap");
+        assert_eq!(error.payload().kind, "validation");
+        let message = error.payload().message;
+        assert!(message.contains("oldest sequence still available is 501"));
+        assert!(message.contains("after_sequence 500"), "{message}");
+    }
+
+    registry.shutdown().await;
+    server.await.expect("mock server exits");
+}
+
+#[tokio::test]
+async fn confirmed_events_make_room_for_the_queue_byte_bound() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let endpoint = format!("ws://{}", listener.local_addr().expect("listener address"));
+    let (confirmed, resume) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = accept_subscriber(&listener).await;
+        // Nine events of about 900 KB fit into the 8 MiB queue.
+        let padded = |index: usize| {
+            let mut message = iex_reference(index, index as f64);
+            message["padding"] = "x".repeat(900_000).into();
+            message
+        };
+        for index in 1..=9 {
+            send_json(&mut socket, padded(index)).await;
+        }
+        resume.await.expect("first events were confirmed");
+        for index in 10..=14 {
+            send_json(&mut socket, padded(index)).await;
+        }
+        drain_until_close(socket).await;
+    });
+    let registry = registry_for(Service::Iex, &endpoint);
+    let started = registry
+        .start(start_request(Service::Iex, &["AAPL"]))
+        .await
+        .expect("subscription starts");
+    // Reading event 9 confirms events 1 to 8.
+    poll_through(&registry, &started.id, 0, 9).await;
+    confirmed.send(()).expect("release later events");
+
+    let events = poll_through(&registry, &started.id, 8, 14).await;
+    assert_eq!(events[0].sequence, 9);
+    assert_eq!(events.len(), 6);
+    let error = registry
+        .poll(&started.id, 4)
+        .await
+        .expect_err("events 1 to 5 were dropped");
+    assert!(
+        error
+            .to_string()
+            .contains("oldest sequence still available is 6")
+    );
+
+    registry.shutdown().await;
+    server.await.expect("mock server exits");
+}
+
+#[tokio::test]
+async fn confirmed_events_make_room_while_an_update_is_pending() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let endpoint = format!("ws://{}", listener.local_addr().expect("listener address"));
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = accept_subscriber(&listener).await;
+        for index in 1..=10 {
+            send_json(&mut socket, iex_reference(index, index as f64)).await;
+        }
+        next_command(&mut socket).await;
+        for index in 11..=2_058 {
+            send_json(&mut socket, iex_reference(index, index as f64)).await;
+        }
+        send_json(
+            &mut socket,
+            json!({
+                "messageType": "I",
+                "data": {"thresholdLevel": "6", "tickers": ["aapl", "msft"]},
+                "response": {"code": 200, "message": "Success"}
+            }),
+        )
+        .await;
+        drain_until_close(socket).await;
+    });
+    let registry = registry_for(Service::Iex, &endpoint);
+    let started = registry
+        .start(start_request(Service::Iex, &["AAPL"]))
+        .await
+        .expect("subscription starts");
+    poll_through(&registry, &started.id, 0, 10).await;
+    registry
+        .poll_with_bounds(&started.id, 10, 256, Duration::ZERO)
+        .await
+        .expect("first events are confirmed");
+
+    registry
+        .update(&started.id, add_msft())
+        .await
+        .expect("a full buffer fits after confirmed events are dropped");
+
+    let events = poll_through(&registry, &started.id, 10, 2_058).await;
+    assert_eq!(events.len(), 2_048);
+    assert_eq!(events[0].sequence, 11);
+    let error = registry
+        .poll(&started.id, 9)
+        .await
+        .expect_err("events 1 to 10 were dropped");
+    assert!(
+        error
+            .to_string()
+            .contains("oldest sequence still available is 11")
+    );
+
+    registry.shutdown().await;
+    server.await.expect("mock server exits");
+}
+
+/// Events that arrive while an update waits for its confirmation stay readable when a stop interrupts it.
+#[tokio::test]
+async fn stop_during_an_update_keeps_the_events_that_already_arrived() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let endpoint = format!("ws://{}", listener.local_addr().expect("listener address"));
+    let (delivered, received) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = accept_subscriber(&listener).await;
+        for index in 1..=2 {
+            send_json(&mut socket, iex_reference(index, index as f64)).await;
+        }
+        next_command(&mut socket).await;
+        for index in 3..=5 {
+            send_json(&mut socket, iex_reference(index, index as f64)).await;
+        }
+        // The client answers this ping only after it has read the events.
+        socket
+            .send(Message::Ping(Vec::new().into()))
+            .await
+            .expect("send ping");
+        let answer = tokio::time::timeout(Duration::from_secs(4), socket.next())
+            .await
+            .expect("client answers before the update times out");
+        assert!(matches!(answer, Some(Ok(Message::Pong(_)))), "{answer:?}");
+        delivered.send(()).expect("report delivery");
+        drain_until_close(socket).await;
+    });
+    let registry = registry_for(Service::Iex, &endpoint);
+    let started = registry
+        .start(start_request(Service::Iex, &["AAPL"]))
+        .await
+        .expect("subscription starts");
+    let update = tokio::spawn({
+        let (registry, id) = (registry.clone(), started.id.clone());
+        async move { registry.update(&id, add_msft()).await }
+    });
+    received.await.expect("events were delivered");
+
+    registry.stop(&started.id).await.expect("stop succeeds");
+    update
+        .await
+        .expect("update task joins")
+        .expect_err("stop interrupts the update");
+    let polled = registry
+        .poll(&started.id, 0)
+        .await
+        .expect("a stopped subscription can be read");
+    assert_eq!(polled.state, SubscriptionStatus::Stopped);
+    assert_eq!(
+        polled
+            .events
+            .iter()
+            .map(|event| event.sequence)
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5]
+    );
+
+    registry.shutdown().await;
+    server.await.expect("mock server exits");
 }

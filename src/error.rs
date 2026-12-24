@@ -39,6 +39,8 @@ pub enum TiingoError {
         capability: &'static str,
         limit: usize,
     },
+    #[error("the result is too large for MCP clients: {bytes} bytes")]
+    ResultTooLarge { bytes: usize },
     #[error("Tiingo returned HTTP {status} for {capability}")]
     Upstream {
         capability: &'static str,
@@ -168,6 +170,14 @@ impl TiingoError {
                 "response_too_large",
                 format!(
                     "Tiingo response for {capability} exceeded {limit} bytes. Narrow dates, tickers, or limits and retry."
+                ),
+                None,
+            ),
+            Self::ResultTooLarge { bytes } => payload(
+                "response_too_large",
+                format!(
+                    "This result is {:.1} MB, and many MCP clients drop the connection above 10 MB. Ask for less with tickers, columns, dates or a limit, where the tool has them.",
+                    *bytes as f64 / 1_000_000.0
                 ),
                 None,
             ),

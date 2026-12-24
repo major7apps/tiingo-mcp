@@ -12,9 +12,12 @@ use rmcp::{
 };
 use tiingo_mcp::{
     client::TiingoClient,
-    config::{Config, RetryPolicy},
+    config::{Config, MAX_RESPONSE_BYTES, RetryPolicy},
     mcp::{TiingoServer, tools::IntradayPricesArgs},
-    websocket::registry::{MarketDataRegistry, TiingoConnector},
+    websocket::{
+        protocol::Service,
+        registry::{MarketDataRegistry, TiingoConnector},
+    },
 };
 use tokio::net::TcpListener;
 use tokio_tungstenite::{accept_async, tungstenite::Message};
@@ -65,7 +68,7 @@ fn test_client(server: &MockServer, api_key: &str) -> TiingoClient {
         base_url: Url::parse(&server.uri()).unwrap(),
         request_timeout: Duration::from_secs(1),
         retry: RetryPolicy::test(),
-        max_response_bytes: 8 * 1024 * 1024,
+        max_response_bytes: MAX_RESPONSE_BYTES,
     })
     .unwrap()
 }
@@ -390,7 +393,7 @@ struct ExpectedToolSchema {
     optional: &'static [&'static str],
 }
 
-const EXPECTED_TOOL_SCHEMAS: [ExpectedToolSchema; 36] = [
+const EXPECTED_TOOL_SCHEMAS: [ExpectedToolSchema; 41] = [
     ExpectedToolSchema {
         name: "get_stock_metadata",
         properties: &["ticker"],
@@ -439,21 +442,43 @@ const EXPECTED_TOOL_SCHEMAS: [ExpectedToolSchema; 36] = [
     },
     ExpectedToolSchema {
         name: "get_forex_quote",
-        properties: &["ticker"],
+        properties: &["ticker", "legacy"],
         required: &["ticker"],
-        optional: &[],
+        optional: &["legacy"],
     },
     ExpectedToolSchema {
         name: "get_forex_prices",
-        properties: &["ticker", "start_date", "end_date", "resample_freq"],
+        properties: &[
+            "ticker",
+            "start_date",
+            "end_date",
+            "resample_freq",
+            "legacy",
+        ],
         required: &["ticker"],
-        optional: &["start_date", "end_date", "resample_freq"],
+        optional: &["start_date", "end_date", "resample_freq", "legacy"],
     },
     ExpectedToolSchema {
         name: "get_crypto_quote",
-        properties: &["tickers", "exchanges", "resample_freq"],
+        properties: &[
+            "tickers",
+            "exchanges",
+            "resample_freq",
+            "include_raw_exchange_data",
+        ],
         required: &[],
-        optional: &["tickers", "exchanges", "resample_freq"],
+        optional: &[
+            "tickers",
+            "exchanges",
+            "resample_freq",
+            "include_raw_exchange_data",
+        ],
+    },
+    ExpectedToolSchema {
+        name: "get_crypto_top_of_book",
+        properties: &["tickers", "exchanges", "include_raw_exchange_data"],
+        required: &["tickers"],
+        optional: &["exchanges", "include_raw_exchange_data"],
     },
     ExpectedToolSchema {
         name: "get_crypto_prices",
@@ -463,9 +488,16 @@ const EXPECTED_TOOL_SCHEMAS: [ExpectedToolSchema; 36] = [
             "end_date",
             "resample_freq",
             "exchanges",
+            "include_raw_exchange_data",
         ],
         required: &["tickers"],
-        optional: &["start_date", "end_date", "resample_freq", "exchanges"],
+        optional: &[
+            "start_date",
+            "end_date",
+            "resample_freq",
+            "exchanges",
+            "include_raw_exchange_data",
+        ],
     },
     ExpectedToolSchema {
         name: "get_crypto_metadata",
@@ -541,15 +573,41 @@ const EXPECTED_TOOL_SCHEMAS: [ExpectedToolSchema; 36] = [
     },
     ExpectedToolSchema {
         name: "get_iex_market_snapshot",
-        properties: &["tickers"],
+        properties: &["tickers", "columns"],
         required: &[],
-        optional: &["tickers"],
+        optional: &["tickers", "columns"],
+    },
+    ExpectedToolSchema {
+        name: "get_supported_tickers",
+        properties: &[
+            "exchange",
+            "asset_type",
+            "price_currency",
+            "ticker_prefix",
+            "limit",
+            "offset",
+        ],
+        required: &[],
+        optional: &[
+            "exchange",
+            "asset_type",
+            "price_currency",
+            "ticker_prefix",
+            "limit",
+            "offset",
+        ],
     },
     ExpectedToolSchema {
         name: "get_forex_quotes",
-        properties: &["tickers"],
+        properties: &["tickers", "legacy"],
         required: &["tickers"],
-        optional: &[],
+        optional: &["legacy"],
+    },
+    ExpectedToolSchema {
+        name: "get_forex_metadata",
+        properties: &["tickers"],
+        required: &[],
+        optional: &["tickers"],
     },
     ExpectedToolSchema {
         name: "get_distributions_by_ex_date",
@@ -631,9 +689,33 @@ const EXPECTED_TOOL_SCHEMAS: [ExpectedToolSchema; 36] = [
     },
     ExpectedToolSchema {
         name: "search_tiingo_assets",
-        properties: &["query", "exact_ticker_match", "include_delisted", "limit"],
-        required: &["query"],
-        optional: &["exact_ticker_match", "include_delisted", "limit"],
+        properties: &[
+            "query",
+            "isin",
+            "exact_ticker_match",
+            "include_delisted",
+            "limit",
+        ],
+        required: &[],
+        optional: &[
+            "query",
+            "isin",
+            "exact_ticker_match",
+            "include_delisted",
+            "limit",
+        ],
+    },
+    ExpectedToolSchema {
+        name: "check_tiingo_connection",
+        properties: &[],
+        required: &[],
+        optional: &[],
+    },
+    ExpectedToolSchema {
+        name: "get_news_bulk_files",
+        properties: &[],
+        required: &[],
+        optional: &[],
     },
     ExpectedToolSchema {
         name: "get_crypto_yield_platforms",
@@ -698,7 +780,9 @@ async fn discovery_describes_rest_controls_and_interval_domains() {
     for (name, phrase) in [
         ("get_equity_realtime_snapshot", "Sunday"),
         ("get_equity_realtime_snapshot", "prevDate"),
+        ("get_equity_realtime_snapshot", "Without ticker and tickers"),
         ("get_boats_snapshot", "prevDate"),
+        ("get_boats_snapshot", "Omit both"),
         ("get_equity_intraday_prices", "open,high,low,close,volume"),
     ] {
         let tool = tools.iter().find(|tool| tool.name == name).unwrap();
@@ -707,88 +791,214 @@ async fn discovery_describes_rest_controls_and_interval_domains() {
             "{name} must explain {phrase}"
         );
     }
-    let controls: &[(&str, &str, &[&str])] = &[
-        ("get_financial_statements", "ticker", &["permaTicker"]),
+    let minutes_or_hours = &["45min", "4hour", "not supported"][..];
+    let one_day = &["45min", "4hour", "1day", "no other day"][..];
+    let any_days = &["45min", "4hour", "2day"][..];
+    let list = &["1 to 100"][..];
+    let columns = &["1 to 32"][..];
+    let controls = [
+        ("get_financial_statements", "ticker", &["permaTicker"][..]),
         ("get_daily_fundamentals", "ticker", &["permaTicker"]),
-        ("get_stock_prices", "columns", &["1–32"]),
-        ("get_stock_prices", "sort", &["-"]),
         ("get_financial_statements", "as_reported", &["SEC filing"]),
-        ("get_financial_statements", "sort", &["date", "-date"]),
-        ("get_daily_fundamentals", "columns", &["1–32"]),
-        ("get_daily_fundamentals", "sort", &["-"]),
-        ("get_intraday_prices", "columns", &["1–32"]),
-        ("get_intraday_prices", "after_hours", &["after-hours"]),
-        ("get_intraday_prices", "force_fill", &["Forward-fill"]),
-        ("get_iex_market_snapshot", "tickers", &["1–100", "Omit"]),
+        ("get_financial_statements", "sort", &["-date"]),
+        ("get_stock_prices", "sort", &["leading -"]),
+        ("get_daily_fundamentals", "sort", &["leading -"]),
+        ("get_stock_prices", "columns", columns),
+        ("get_daily_fundamentals", "columns", columns),
+        ("get_intraday_prices", "columns", columns),
+        ("get_iex_market_snapshot", "columns", columns),
+        ("get_company_meta", "columns", columns),
+        ("get_dividend_yield", "columns", columns),
+        ("get_iex_market_snapshot", "tickers", list),
         (
             "get_equity_realtime_snapshot",
             "tickers",
-            &["1–100", "mutually exclusive"],
+            &["1 to 100", "Mutually exclusive"],
         ),
         (
             "get_boats_snapshot",
             "tickers",
-            &["1–100", "mutually exclusive"],
+            &["1 to 100", "Mutually exclusive"],
         ),
-        ("get_boats_prices", "force_fill", &["Forward-fill"]),
-        ("search_tiingo_assets", "exact_ticker_match", &["ticker"]),
-        ("search_tiingo_assets", "include_delisted", &["delisted"]),
-        ("search_tiingo_assets", "limit", &["1–100"]),
-        ("get_crypto_quote", "exchanges", &["1–100", "case"]),
-        ("get_crypto_prices", "exchanges", &["1–100", "case"]),
-        ("get_company_meta", "columns", &["1–32"]),
-        ("get_dividend_yield", "columns", &["1–32"]),
-        (
-            "get_intraday_prices",
-            "resample_freq",
-            &["45min", "4hour", "u32"],
-        ),
+        ("get_crypto_quote", "exchanges", &["1 to 100", "case"]),
+        ("get_crypto_prices", "exchanges", &["1 to 100", "case"]),
+        ("search_tiingo_assets", "limit", list),
+        ("get_intraday_prices", "resample_freq", minutes_or_hours),
         (
             "get_equity_intraday_prices",
             "resample_freq",
-            &["45min", "1day", "u32"],
+            minutes_or_hours,
         ),
-        (
-            "get_boats_prices",
-            "resample_freq",
-            &["45min", "1day", "u32"],
-        ),
-        (
-            "get_forex_prices",
-            "resample_freq",
-            &["45min", "1day", "u32"],
-        ),
-        ("get_crypto_quote", "resample_freq", &["2day", "u32"]),
-        ("get_crypto_prices", "resample_freq", &["2day", "u32"]),
-        (
-            "get_crypto_yield_metrics",
-            "resample_freq",
-            &["2day", "u32"],
-        ),
+        ("get_boats_prices", "resample_freq", minutes_or_hours),
+        ("get_forex_prices", "resample_freq", one_day),
+        ("get_crypto_quote", "resample_freq", any_days),
+        ("get_crypto_prices", "resample_freq", any_days),
+        ("get_crypto_yield_metrics", "resample_freq", any_days),
     ];
     for (name, field, fragments) in controls {
-        let tool = tools.iter().find(|tool| tool.name == *name).unwrap();
-        let field_description = tool.input_schema["properties"][*field]["description"]
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        let description = tool.input_schema["properties"][field]["description"]
             .as_str()
-            .unwrap_or_else(|| panic!("{name}.{field} has no discovery description"));
-        let description = tool.description.as_deref().unwrap();
-        assert!(
-            description.contains(&format!("{field}:")),
-            "{name} omits {field}"
-        );
-        for fragment in *fragments {
+            .unwrap_or_else(|| panic!("{name}.{field} has no description"));
+        for fragment in fragments {
             assert!(
-                field_description.contains(fragment),
+                description.contains(fragment),
                 "{name}.{field} omits {fragment}"
             );
+        }
+    }
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+    connection.close().await;
+}
+
+/// Every tool must explain itself without repeating its input schema, because clients choose tools from this text.
+#[tokio::test]
+async fn every_tool_and_input_is_described() {
+    let upstream = MockServer::start().await;
+    let connection = Connection::new(test_client(&upstream, "test-key")).await;
+    let tools = connection.client.list_tools(None).await.unwrap().tools;
+    let names = tools
+        .iter()
+        .map(|tool| tool.name.to_string())
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut problems = Vec::new();
+    for tool in &tools {
+        let name = &tool.name;
+        let description = tool.description.as_deref().unwrap_or_default();
+        let words = description.split_whitespace().count();
+        if !(30..=170).contains(&words) {
+            problems.push(format!("{name}: {words} words"));
+        }
+        if description.contains("Args:") || description.contains("  ") {
+            problems.push(format!("{name}: repeats inputs or has stray spaces"));
+        }
+        if tool.annotations.as_ref().is_none_or(|annotations| {
+            annotations.title.is_none()
+                || annotations.read_only_hint.is_none()
+                || annotations.open_world_hint.is_none()
+        }) {
+            problems.push(format!("{name}: annotations are incomplete"));
+        }
+        let mut texts = vec![(name.to_string(), description.to_owned())];
+        if let Some(properties) = tool.input_schema["properties"].as_object() {
+            for (field, schema) in properties {
+                match schema["description"].as_str() {
+                    Some(text) => texts.push((format!("{name}.{field}"), text.to_owned())),
+                    None => problems.push(format!("{name}.{field}: no description")),
+                }
+            }
+        }
+        for (place, text) in texts {
+            if text.contains(['\u{2013}', '\u{2014}', '\u{b7}']) {
+                problems.push(format!("{place}: contains a dash or middle dot"));
+            }
+            for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+                let looks_like_tool = [
+                    "get_",
+                    "search_tiingo",
+                    "check_tiingo",
+                    "start_market",
+                    "poll_market",
+                    "update_market",
+                    "stop_market",
+                ]
+                .iter()
+                .any(|prefix| word.starts_with(prefix));
+                if looks_like_tool && !names.contains(word) {
+                    problems.push(format!("{place}: names the unknown tool {word}"));
+                }
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+    connection.close().await;
+}
+
+/// The REST parity tools and inputs keep parameter details in the schema and use plain, dash-free text.
+#[tokio::test]
+async fn parity_tools_and_inputs_describe_themselves() {
+    let upstream = MockServer::start().await;
+    let connection = Connection::new(test_client(&upstream, "test-key")).await;
+    let tools = connection.client.list_tools(None).await.unwrap().tools;
+
+    for (name, fragments) in [
+        (
+            "get_supported_tickers",
+            &["totalMatches", "search_tiingo_assets", "is not sent"][..],
+        ),
+        (
+            "check_tiingo_connection",
+            &["authentication error", "entitlement error"],
+        ),
+        (
+            "get_forex_metadata",
+            &["get_forex_quote", "left out without an error"],
+        ),
+        (
+            "get_crypto_top_of_book",
+            &[
+                "deprecated",
+                "best bid can be above the best ask",
+                "get_crypto_quote",
+            ],
+        ),
+        (
+            "get_news_bulk_files",
+            &["get_news", "contain your API key", "entitlement error"],
+        ),
+    ] {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        let description = tool.description.as_deref().unwrap();
+        for fragment in fragments {
             assert!(description.contains(fragment), "{name} omits {fragment}");
         }
     }
-    for name in ["get_equity_realtime_snapshot", "get_boats_snapshot"] {
+
+    for (name, field, fragments) in [
+        ("get_forex_quote", "legacy", &["FX Interbank", "true"][..]),
+        ("get_forex_quotes", "legacy", &["FX Interbank", "true"]),
+        ("get_forex_prices", "legacy", &["2026-12-07", "true"]),
+        ("search_tiingo_assets", "query", &["256", "not both"]),
+        (
+            "search_tiingo_assets",
+            "isin",
+            &["US0378331005", "not both"],
+        ),
+        (
+            "get_crypto_quote",
+            "include_raw_exchange_data",
+            &["exchangeData"],
+        ),
+        (
+            "get_crypto_prices",
+            "include_raw_exchange_data",
+            &["exchangeData"],
+        ),
+        (
+            "get_iex_market_snapshot",
+            "columns",
+            &["1 to 32", "omitted"],
+        ),
+    ] {
         let tool = tools.iter().find(|tool| tool.name == name).unwrap();
-        assert!(tool.description.as_deref().unwrap().contains("Omit both"));
+        let text = tool.input_schema["properties"][field]["description"]
+            .as_str()
+            .unwrap();
+        for fragment in fragments {
+            assert!(text.contains(fragment), "{name}.{field} omits {fragment}");
+        }
     }
-    assert!(upstream.received_requests().await.unwrap().is_empty());
+
+    let limit = &tools
+        .iter()
+        .find(|tool| tool.name == "get_supported_tickers")
+        .unwrap()
+        .input_schema["properties"]["limit"];
+    assert_eq!(
+        (&limit["minimum"], &limit["maximum"]),
+        (&1.into(), &1000.into())
+    );
     connection.close().await;
 }
 
@@ -804,7 +1014,7 @@ async fn preserves_legacy_tool_descriptors_and_discovers_additive_typed_tools() 
         .collect::<BTreeSet<_>>();
     let expected_names = TOOL_NAMES.into_iter().collect::<BTreeSet<_>>();
 
-    assert_eq!(tools.len(), 38);
+    assert_eq!(tools.len(), 43);
     assert!(expected_names.is_subset(&actual_names));
     assert!(actual_names.contains("get_bulk_eod_prices"));
     assert!(actual_names.contains("get_ticker_metadata"));
@@ -823,6 +1033,11 @@ async fn preserves_legacy_tool_descriptors_and_discovers_additive_typed_tools() 
     assert!(actual_names.contains("get_crypto_yield_pools"));
     assert!(actual_names.contains("get_crypto_yield_ticks"));
     assert!(actual_names.contains("get_crypto_yield_metrics"));
+    assert!(actual_names.contains("get_supported_tickers"));
+    assert!(actual_names.contains("check_tiingo_connection"));
+    assert!(actual_names.contains("get_forex_metadata"));
+    assert!(actual_names.contains("get_crypto_top_of_book"));
+    assert!(actual_names.contains("get_news_bulk_files"));
     assert!(actual_names.contains("start_market_data_subscription"));
     assert!(actual_names.contains("poll_market_data_subscription"));
     assert!(actual_names.contains("update_market_data_subscription"));
@@ -942,7 +1157,7 @@ async fn preserves_legacy_tool_descriptors_and_discovers_additive_typed_tools() 
         .unwrap();
     assert_eq!(
         start.input_schema["properties"]["service"]["enum"],
-        serde_json::json!(["iex", "consolidated"])
+        serde_json::json!(["iex", "consolidated", "crypto", "forex", "boats"])
     );
     assert_eq!(
         start.input_schema["properties"]["confirm_iex_market_data_agreement"]["default"],
@@ -990,14 +1205,200 @@ async fn preserves_legacy_tool_descriptors_and_discovers_additive_typed_tools() 
 }
 
 #[tokio::test]
+async fn subscription_tools_describe_their_effects_and_every_parameter() {
+    let upstream = MockServer::start().await;
+    let connection = Connection::new(test_client(&upstream, "test-key")).await;
+    let tools = connection.client.list_tools(None).await.unwrap().tools;
+    for (name, annotations, phrases) in [
+        (
+            "start_market_data_subscription",
+            serde_json::json!({
+                "title": "Start live prices",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "openWorldHint": true
+            }),
+            &[
+                "poll_market_data_subscription",
+                "update_market_data_subscription",
+                "stop_market_data_subscription",
+                "8 subscriptions",
+                "30 minutes",
+                "5 minutes",
+            ][..],
+        ),
+        (
+            "poll_market_data_subscription",
+            serde_json::json!({
+                "title": "Read live prices",
+                "readOnlyHint": true,
+                "idempotentHint": true,
+                "openWorldHint": true
+            }),
+            &["stopped", "expired", "failed", "data_gap", "2,048"],
+        ),
+        (
+            "update_market_data_subscription",
+            serde_json::json!({
+                "title": "Change live price symbols",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "openWorldHint": true
+            }),
+            &["1 to 100", "appliedSymbols"],
+        ),
+        (
+            "stop_market_data_subscription",
+            serde_json::json!({
+                "title": "Stop live prices",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            }),
+            &["stopped"],
+        ),
+    ] {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        assert_eq!(
+            serde_json::to_value(&tool.annotations).unwrap(),
+            annotations,
+            "{name} annotations"
+        );
+        let description = tool.description.as_deref().unwrap();
+        let words = description.split_whitespace().count();
+        assert!((50..=140).contains(&words), "{name} uses {words} words");
+        for phrase in phrases {
+            assert!(description.contains(phrase), "{name} must mention {phrase}");
+        }
+    }
+    let start = tools
+        .iter()
+        .find(|tool| tool.name == "start_market_data_subscription")
+        .unwrap();
+    let properties = &start.input_schema["properties"];
+    for service in Service::ALL {
+        let name = service.name();
+        for field in ["service", "threshold_level"] {
+            let text = properties[field]["description"].as_str().unwrap();
+            assert!(text.contains(name), "{field} must explain {name}");
+        }
+    }
+    connection.close().await;
+}
+
+#[tokio::test]
+async fn invalid_subscription_levels_list_the_valid_ones_without_connecting() {
+    let upstream = MockServer::start().await;
+    let connection = Connection::with_server(TiingoServer::with_client_and_registry(
+        test_client(&upstream, "mcp-ws-secret"),
+        MarketDataRegistry::with_connector(
+            Some("mcp-ws-secret".into()),
+            TiingoConnector::with_endpoints("ws://127.0.0.1:1", "ws://127.0.0.1:1").unwrap(),
+        ),
+    ))
+    .await;
+    for (service, level, valid) in [
+        ("iex", 4, "0, 5, 6"),
+        ("consolidated", 5, "4, 6"),
+        ("crypto", 6, "2, 5"),
+        ("forex", 2, "4, 5, 6"),
+        ("boats", 5, "3"),
+    ] {
+        let result = connection
+            .client
+            .call_tool(
+                CallToolRequestParams::new("start_market_data_subscription").with_arguments(
+                    arguments(serde_json::json!({
+                        "service": service,
+                        "symbols": ["spy"],
+                        "threshold_level": level
+                    })),
+                ),
+            )
+            .await
+            .unwrap();
+        let error = &result.structured_content.as_ref().unwrap()["error"];
+        assert_eq!(error["kind"], "validation");
+        assert!(
+            error["message"].as_str().unwrap().contains(&format!(
+                "threshold level {level} is not supported for {service}; valid levels: {valid}."
+            )),
+            "{error}"
+        );
+    }
+    connection.close().await;
+}
+
+#[tokio::test]
 async fn websocket_lifecycle_tools_cross_real_rmcp_and_rfc6455_boundaries() {
-    for (service, wire_service) in [("iex", "iex"), ("consolidated", "cons")] {
-        assert_websocket_lifecycle_through_mcp(service, wire_service).await;
+    const EQUITIES: [&str; 3] = ["AAPL", "SPY", "MSFT"];
+    const TIME: &str = "2026-08-25T14:00:00Z";
+    for (service, wire_service, level, symbols, data) in [
+        (
+            "iex",
+            "iex",
+            6,
+            EQUITIES,
+            serde_json::json!([TIME, "aapl", 101.0]),
+        ),
+        (
+            "consolidated",
+            "cons",
+            6,
+            EQUITIES,
+            serde_json::json!([TIME, "aapl", 101.0]),
+        ),
+        (
+            "crypto",
+            "crypto_data",
+            5,
+            ["btcusd", "ethusd", "solusd"],
+            serde_json::json!(["T", "btcusd", TIME, "gdax", 0.5, 48384.77]),
+        ),
+        (
+            "forex",
+            "fx",
+            4,
+            ["eurusd", "gbpusd", "us10yusd"],
+            serde_json::json!(["Q", "eurusd", TIME, 1e6, 1.08, 1.085, 1e6, 1.09]),
+        ),
+        (
+            "boats",
+            "boats",
+            3,
+            ["spy", "uso", "brk-a"],
+            serde_json::json!([
+                "Q",
+                TIME,
+                1_787_752_800_000_000_000_i64,
+                "spy",
+                100,
+                1.0,
+                1.5,
+                2.0,
+                100
+            ]),
+        ),
+    ] {
+        assert_websocket_lifecycle_through_mcp(service, wire_service, level, symbols, data).await;
     }
 }
 
 /// Exercise subscription start, delivery, mutation, and cleanup through real RMCP and RFC6455 boundaries.
-async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_service: &'static str) {
+async fn assert_websocket_lifecycle_through_mcp(
+    service: &'static str,
+    wire_service: &'static str,
+    level: u8,
+    [kept, removed, added]: [&'static str; 3],
+    data: serde_json::Value,
+) {
+    let market_message = serde_json::json!({
+        "messageType": "A",
+        "service": wire_service,
+        "data": data
+    });
+    let server_message = Message::text(market_message.to_string());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("ws://{}", listener.local_addr().unwrap());
     let websocket = tokio::spawn(async move {
@@ -1010,7 +1411,7 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
             serde_json::json!({
                 "eventName": "subscribe",
                 "authorization": "mcp-ws-secret",
-                "eventData": {"thresholdLevel": 6, "tickers": ["AAPL", "SPY"]}
+                "eventData": {"thresholdLevel": level, "tickers": [kept, removed]}
             })
         );
         socket
@@ -1024,21 +1425,8 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
             ))
             .await
             .unwrap();
-        for (timestamp, price) in [
-            ("2026-08-25T14:00:00Z", 101.0),
-            ("2026-08-25T14:00:01Z", 102.0),
-        ] {
-            socket
-                .send(Message::text(
-                    serde_json::json!({
-                        "messageType": "A",
-                        "service": wire_service,
-                        "data": [timestamp, "AAPL", price]
-                    })
-                    .to_string(),
-                ))
-                .await
-                .unwrap();
+        for _ in 0..2 {
+            socket.send(server_message.clone()).await.unwrap();
         }
 
         let remove = socket.next().await.unwrap().unwrap().into_text().unwrap();
@@ -1047,14 +1435,14 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
             serde_json::json!({
                 "eventName": "unsubscribe",
                 "authorization": "mcp-ws-secret",
-                "eventData": {"subscriptionId": 41, "tickers": ["SPY"]}
+                "eventData": {"thresholdLevel": level, "tickers": [removed]}
             })
         );
         socket
             .send(Message::text(
                 serde_json::json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": 42},
+                    "data": {"thresholdLevel": level.to_string(), "tickers": [kept.to_lowercase()]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -1067,14 +1455,14 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
             serde_json::json!({
                 "eventName": "subscribe",
                 "authorization": "mcp-ws-secret",
-                "eventData": {"subscriptionId": 42, "tickers": ["MSFT"]}
+                "eventData": {"thresholdLevel": level, "tickers": [added]}
             })
         );
         socket
             .send(Message::text(
                 serde_json::json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": 43},
+                    "data": {"thresholdLevel": level.to_string(), "tickers": [kept.to_lowercase(), added.to_lowercase()]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -1088,14 +1476,17 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
             serde_json::json!({
                 "eventName": "unsubscribe",
                 "authorization": "mcp-ws-secret",
-                "eventData": {"subscriptionId": 43, "tickers": ["AAPL", "MSFT"]}
+                "eventData": {"thresholdLevel": level, "tickers": [kept, added]}
             })
         );
         let _ = socket.next().await;
     });
 
     let upstream = MockServer::start().await;
-    let connector = TiingoConnector::with_endpoints(endpoint.clone(), endpoint).unwrap();
+    let connector = Service::ALL.into_iter().fold(
+        TiingoConnector::with_endpoints(endpoint.clone(), endpoint.clone()).unwrap(),
+        |connector, service| connector.with_endpoint(service, endpoint.clone()).unwrap(),
+    );
     let registry = MarketDataRegistry::with_connector(Some("mcp-ws-secret".into()), connector);
     let server = TiingoServer::with_client_and_registry(
         test_client(&upstream, "mcp-ws-secret"),
@@ -1109,7 +1500,7 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
             CallToolRequestParams::new("start_market_data_subscription").with_arguments(arguments(
                 serde_json::json!({
                     "service": service,
-                    "symbols": ["aapl", "SPY"]
+                    "symbols": [kept.to_lowercase(), removed.to_uppercase()]
                 }),
             )),
         )
@@ -1144,14 +1535,12 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
     assert_eq!(polled["state"], "active");
     assert_eq!(polled["events"].as_array().unwrap().len(), 1);
     assert_eq!(polled["events"][0]["sequence"], 1);
+    assert_eq!(polled["events"][0]["symbol"], kept.to_lowercase());
     assert_eq!(
-        polled["events"][0]["payload"],
-        serde_json::json!({
-            "messageType": "A",
-            "service": wire_service,
-            "data": ["2026-08-25T14:00:00Z", "AAPL", 101.0]
-        })
+        polled["events"][0]["vendorTimestamp"],
+        "2026-08-25T14:00:00Z"
     );
+    assert_eq!(polled["events"][0]["payload"], market_message);
 
     let updated = connection
         .client
@@ -1159,8 +1548,8 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
             CallToolRequestParams::new("update_market_data_subscription").with_arguments(
                 arguments(serde_json::json!({
                     "subscription_id": subscription_id,
-                    "add_symbols": ["msft"],
-                    "remove_symbols": ["SPY"]
+                    "add_symbols": [added.to_lowercase()],
+                    "remove_symbols": [removed]
                 })),
             ),
         )
@@ -1172,7 +1561,7 @@ async fn assert_websocket_lifecycle_through_mcp(service: &'static str, wire_serv
         serde_json::json!({
             "id": subscription_id,
             "state": "active",
-            "symbols": ["AAPL", "MSFT"]
+            "symbols": [kept, added]
         })
     );
 
@@ -1242,14 +1631,14 @@ async fn partial_websocket_update_error_reports_applied_symbols_across_rmcp() {
             serde_json::json!({
                 "eventName": "unsubscribe",
                 "authorization": "mcp-ws-secret",
-                "eventData": {"subscriptionId": "partial-start", "tickers": ["AAPL"]}
+                "eventData": {"thresholdLevel": 6, "tickers": ["AAPL"]}
             })
         );
         socket
             .send(Message::text(
                 serde_json::json!({
                     "messageType": "I",
-                    "data": {"subscriptionId": "partial-remove"},
+                    "data": {"thresholdLevel": "6", "tickers": ["msft"]},
                     "response": {"code": 200, "message": "updated"}
                 })
                 .to_string(),
@@ -1263,7 +1652,7 @@ async fn partial_websocket_update_error_reports_applied_symbols_across_rmcp() {
             serde_json::json!({
                 "eventName": "subscribe",
                 "authorization": "mcp-ws-secret",
-                "eventData": {"subscriptionId": "partial-remove", "tickers": ["NVDA"]}
+                "eventData": {"thresholdLevel": 6, "tickers": ["NVDA"]}
             })
         );
         socket.send(Message::Close(None)).await.unwrap();
@@ -1320,7 +1709,7 @@ async fn partial_websocket_update_error_reports_applied_symbols_across_rmcp() {
     assert!(
         !serde_json::to_string(&updated)
             .unwrap()
-            .contains("partial-remove")
+            .contains("partial-start")
     );
 
     websocket.await.unwrap();
@@ -1542,7 +1931,7 @@ async fn cancelling_mcp_poll_leaves_subscription_active_and_stop_cleanup_finishe
         serde_json::json!({
             "eventName": "unsubscribe",
             "authorization": "mcp-ws-secret",
-            "eventData": {"subscriptionId": 91, "tickers": ["AAPL"]}
+            "eventData": {"thresholdLevel": 6, "tickers": ["AAPL"]}
         })
     );
     let stopped = registry.stop(subscription_id).await.unwrap();
@@ -2044,7 +2433,8 @@ async fn bulk_eod_prices_preserves_json_text_and_structured_data() {
             "divCash": 0.0,
             "splitFactor": 1.0
         }],
-        "historyRefreshTickers": []
+        "historyRefreshTickers": [],
+        "totalRows": 1
     });
     Mock::given(method("GET"))
         .and(path("/tiingo/daily/prices"))
@@ -2067,12 +2457,7 @@ async fn bulk_eod_prices_preserves_json_text_and_structured_data() {
         .into_iter()
         .find(|tool| tool.name == "get_bulk_eod_prices")
         .expect("bulk EOD prices must be discoverable");
-    assert!(
-        tool.input_schema["properties"]
-            .as_object()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(tool.input_schema.get("required").is_none());
     assert_eq!(tool.input_schema["additionalProperties"], false);
     let result = connection
         .client
@@ -2288,12 +2673,13 @@ async fn rejects_negative_news_pagination_before_contacting_tiingo() {
             .unwrap();
 
         assert_eq!(result.is_error, Some(true));
+        let error = &result.structured_content.unwrap()["error"];
+        assert_eq!(error["kind"], "validation");
         assert!(
-            result.content[0]
-                .as_text()
+            error["message"]
+                .as_str()
                 .unwrap()
-                .text
-                .contains("failed to deserialize parameters")
+                .contains("must be a whole number")
         );
     }
 
@@ -2528,4 +2914,66 @@ async fn live_mcp_eod_data_is_consistent_accurate_and_timely() -> anyhow::Result
 
     connection.close().await;
     Ok(())
+}
+
+/// Clients built on the TypeScript SDK close the connection when a message passes 10 MiB.
+#[tokio::test]
+async fn large_results_stay_below_the_message_size_that_clients_accept() {
+    const RESULT_LIMIT: usize = 9 * 1024 * 1024;
+    let upstream = MockServer::start().await;
+    // Quotes take three times as much space in a result with both copies, because the text escapes them again.
+    for (ticker, value) in [
+        ("small", "x".repeat(1_000_000)),
+        ("escaped", "\"".repeat(2_359_000)),
+        ("large", "x".repeat(6_000_000)),
+        ("limit", "x".repeat(RESULT_LIMIT - 1100)),
+        ("over", "x".repeat(RESULT_LIMIT - 200)),
+        ("huge", "x".repeat(11_000_000)),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/tiingo/equity/intraday/{ticker}")))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                    "ticker": value
+                }])),
+            )
+            .mount(&upstream)
+            .await;
+    }
+    let connection = Connection::new(test_client(&upstream, "test-key")).await;
+    let mut results = std::collections::BTreeMap::new();
+    for ticker in ["small", "escaped", "large", "limit", "over", "huge"] {
+        let result = connection
+            .client
+            .call_tool(
+                CallToolRequestParams::new("get_equity_realtime_snapshot")
+                    .with_arguments(arguments(serde_json::json!({"ticker": ticker}))),
+            )
+            .await
+            .unwrap();
+        assert!(serde_json::to_vec(&result).unwrap().len() < RESULT_LIMIT);
+        results.insert(ticker, result);
+    }
+    let text = |name: &str| results[name].content[0].as_text().unwrap().text.clone();
+
+    assert!(serde_json::from_str::<serde_json::Value>(&text("small")).is_ok());
+
+    for name in ["escaped", "large", "limit"] {
+        assert_eq!(results[name].is_error, Some(false));
+        assert!(text(name).contains("structuredContent"));
+    }
+    assert_eq!(
+        results["large"].structured_content.as_ref().unwrap()["data"][0]["ticker"]
+            .as_str()
+            .unwrap()
+            .len(),
+        6_000_000
+    );
+
+    for name in ["over", "huge"] {
+        assert_eq!(results[name].is_error, Some(true));
+        assert!(text(name).contains("response_too_large"));
+    }
+    assert!(text("huge").contains("columns"));
+    connection.close().await;
 }

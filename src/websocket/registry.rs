@@ -48,16 +48,14 @@ type ClientSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 #[derive(Clone)]
 pub struct TiingoConnector {
-    iex_endpoint: String,
-    consolidated_endpoint: String,
+    endpoints: HashMap<Service, String>,
 }
 
 impl fmt::Debug for TiingoConnector {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("TiingoConnector")
-            .field("iex_endpoint", &"[CONFIGURED]")
-            .field("consolidated_endpoint", &"[CONFIGURED]")
+            .field("endpoints", &"[CONFIGURED]")
             .finish()
     }
 }
@@ -65,43 +63,55 @@ impl fmt::Debug for TiingoConnector {
 impl TiingoConnector {
     pub fn production() -> Self {
         Self {
-            iex_endpoint: Service::Iex.endpoint().to_owned(),
-            consolidated_endpoint: Service::Consolidated.endpoint().to_owned(),
+            endpoints: Service::ALL
+                .into_iter()
+                .map(|service| (service, service.endpoint().to_owned()))
+                .collect(),
         }
     }
 
+    /// Connect only the equity services, to the given endpoints. Starting any other service fails
+    /// unless `with_endpoint` adds it, so a local test cannot reach Tiingo by accident.
     pub fn with_endpoints(
         iex_endpoint: impl Into<String>,
         consolidated_endpoint: impl Into<String>,
     ) -> Result<Self, TiingoError> {
         let connector = Self {
-            iex_endpoint: iex_endpoint.into(),
-            consolidated_endpoint: consolidated_endpoint.into(),
+            endpoints: HashMap::new(),
         };
-        for endpoint in [&connector.iex_endpoint, &connector.consolidated_endpoint] {
-            let url = url::Url::parse(endpoint)
-                .map_err(|_| TiingoError::Validation("WebSocket endpoint is invalid".into()))?;
-            if !matches!(url.scheme(), "ws" | "wss") {
-                return Err(TiingoError::Validation(
-                    "WebSocket endpoint must use ws or wss".into(),
-                ));
-            }
-        }
-        Ok(connector)
+        connector
+            .with_endpoint(Service::Iex, iex_endpoint)?
+            .with_endpoint(Service::Consolidated, consolidated_endpoint)
     }
 
-    fn endpoint(&self, service: Service) -> &str {
-        match service {
-            Service::Iex => &self.iex_endpoint,
-            Service::Consolidated => &self.consolidated_endpoint,
+    pub fn with_endpoint(
+        mut self,
+        service: Service,
+        endpoint: impl Into<String>,
+    ) -> Result<Self, TiingoError> {
+        let endpoint = endpoint.into();
+        let url = url::Url::parse(&endpoint)
+            .map_err(|_| TiingoError::Validation("WebSocket endpoint is invalid".into()))?;
+        if !matches!(url.scheme(), "ws" | "wss") {
+            return Err(TiingoError::Validation(
+                "WebSocket endpoint must use ws or wss".into(),
+            ));
         }
+        self.endpoints.insert(service, endpoint);
+        Ok(self)
     }
 
     async fn connect(&self, service: Service) -> Result<ClientSocket, TiingoError> {
         let config = WebSocketConfig::default()
             .max_message_size(Some(MAX_WEBSOCKET_MESSAGE_BYTES))
             .max_frame_size(Some(MAX_WEBSOCKET_MESSAGE_BYTES));
-        connect_async_with_config(self.endpoint(service), Some(config), false)
+        let endpoint = self.endpoints.get(&service).ok_or_else(|| {
+            TiingoError::Configuration(format!(
+                "no WebSocket endpoint is configured for {}",
+                service.name()
+            ))
+        })?;
+        connect_async_with_config(endpoint, Some(config), false)
             .await
             .map(|(socket, _)| socket)
             .map_err(map_connect_error)
@@ -155,15 +165,47 @@ struct Session {
 struct SessionData {
     status: SubscriptionStatus,
     terminal_error: Option<TerminalErrorKind>,
-    events: VecDeque<MarketDataEvent>,
+    events: VecDeque<QueuedEvent>,
     queue_bytes: usize,
     next_sequence: u64,
+    confirmed_sequence: u64,
     seen_observations: RecentObservations,
     latest_timestamp_by_symbol: HashMap<String, DateTime<Utc>>,
     symbols: Vec<String>,
+    service: Service,
     threshold_level: u8,
     started_at: Instant,
     last_access: Instant,
+}
+
+struct QueuedEvent {
+    event: MarketDataEvent,
+    bytes: usize,
+}
+
+impl SessionData {
+    /// Return the oldest sequence that a poll can still deliver.
+    fn oldest_sequence(&self) -> u64 {
+        self.events
+            .front()
+            .map_or(self.next_sequence, |queued| queued.event.sequence)
+    }
+
+    /// Drop confirmed events, oldest first, until the new events and bytes fit in the queue.
+    fn make_room(&mut self, new_events: usize, new_bytes: usize) -> bool {
+        while self.events.len().saturating_add(new_events) > MAX_WEBSOCKET_QUEUE_EVENTS
+            || self.queue_bytes.saturating_add(new_bytes) > MAX_WEBSOCKET_QUEUE_BYTES
+        {
+            match self.events.front() {
+                Some(oldest) if oldest.event.sequence <= self.confirmed_sequence => {
+                    self.queue_bytes -= oldest.bytes;
+                    self.events.pop_front();
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
 }
 
 #[derive(Default)]
@@ -384,8 +426,10 @@ impl MarketDataRegistry {
 
     /// Start a bounded worker and retain its session handle until acknowledgement publication.
     pub async fn start(&self, request: StartRequest) -> Result<StartResult, TiingoError> {
-        let symbols = normalize_symbols(request.symbols)?;
-        let threshold_level = request.threshold_level.unwrap_or(6);
+        let symbols = normalize_symbols(request.service, request.symbols)?;
+        let threshold_level = request
+            .threshold_level
+            .unwrap_or(request.service.default_threshold_level());
         let codec = ProtocolCodec::new(request.service, threshold_level)?;
         if request.service == Service::Iex
             && matches!(threshold_level, 0 | 5)
@@ -446,9 +490,11 @@ impl MarketDataRegistry {
                     events: VecDeque::new(),
                     queue_bytes: 0,
                     next_sequence: 1,
+                    confirmed_sequence: 0,
                     seen_observations: RecentObservations::default(),
                     latest_timestamp_by_symbol: HashMap::new(),
                     symbols: symbols.clone(),
+                    service,
                     threshold_level,
                     started_at: now,
                     last_access: now,
@@ -490,6 +536,16 @@ impl MarketDataRegistry {
             armed: true,
         };
         let result = match timeout(WEBSOCKET_ACK_TIMEOUT, initial_rx).await {
+            // Plans differ by feed, so the error names the one that was refused.
+            Ok(Ok(Err(TiingoError::Entitlement { .. }))) => Err(TiingoError::Entitlement {
+                capability: match service {
+                    Service::Iex => "the live iex feed",
+                    Service::Consolidated => "the live consolidated feed",
+                    Service::Crypto => "the live crypto feed",
+                    Service::Forex => "the live forex feed",
+                    Service::Boats => "the live boats feed",
+                },
+            }),
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(TiingoError::Transport {
                 capability: CAPABILITY,
@@ -557,6 +613,7 @@ impl MarketDataRegistry {
         }
         let session = self.session(session_id).await?;
         touch_session(&session).await;
+        confirm_events(&session, after_sequence).await;
         let deadline = Instant::now() + max_wait;
         loop {
             let notified = session.notify.notified();
@@ -578,9 +635,14 @@ impl MarketDataRegistry {
         let session = self.session(session_id).await?;
         let _mutation = session.mutation.lock().await;
         touch_session(&session).await;
-        let (status, current_threshold, current_symbols) = {
+        let (status, service, current_threshold, current_symbols) = {
             let data = session.data.lock().await;
-            (data.status, data.threshold_level, data.symbols.clone())
+            (
+                data.status,
+                data.service,
+                data.threshold_level,
+                data.symbols.clone(),
+            )
         };
         if status != SubscriptionStatus::Active {
             return Err(TiingoError::Validation(
@@ -596,8 +658,8 @@ impl MarketDataRegistry {
                     .into(),
             ));
         }
-        let add_symbols = normalize_mutation_symbols(request.add_symbols)?;
-        let remove_symbols = normalize_mutation_symbols(request.remove_symbols)?;
+        let add_symbols = normalize_mutation_symbols(service, request.add_symbols)?;
+        let remove_symbols = normalize_mutation_symbols(service, request.remove_symbols)?;
         if add_symbols
             .iter()
             .any(|symbol| remove_symbols.contains(symbol))
@@ -782,6 +844,13 @@ async fn poll_snapshot(
     limit: usize,
 ) -> Result<PollResult, TiingoError> {
     let data = session.data.lock().await;
+    let oldest_sequence = data.oldest_sequence();
+    if after_sequence.saturating_add(1) < oldest_sequence {
+        return Err(TiingoError::Validation(format!(
+            "events after sequence {after_sequence} were confirmed by a later poll and dropped; the oldest sequence still available is {oldest_sequence}, so poll with after_sequence {} or later",
+            oldest_sequence - 1
+        )));
+    }
     let mut result = PollResult {
         id: session_id.to_owned(),
         state: data.status,
@@ -792,6 +861,7 @@ async fn poll_snapshot(
     for event in data
         .events
         .iter()
+        .map(|queued| &queued.event)
         .filter(|event| event.sequence > after_sequence)
         .take(limit)
     {
@@ -829,6 +899,15 @@ async fn touch_session(session: &Session) {
     }
 }
 
+/// Record that the client has every event up to its cursor. An event that has not arrived yet
+/// cannot be confirmed.
+async fn confirm_events(session: &Session, after_sequence: u64) {
+    let mut data = session.data.lock().await;
+    data.confirmed_sequence = data
+        .confirmed_sequence
+        .max(after_sequence.min(data.next_sequence - 1));
+}
+
 fn is_terminal(status: SubscriptionStatus) -> bool {
     matches!(
         status,
@@ -839,10 +918,10 @@ fn is_terminal(status: SubscriptionStatus) -> bool {
     )
 }
 
-fn normalize_symbols(symbols: Vec<String>) -> Result<Vec<String>, TiingoError> {
+fn normalize_symbols(service: Service, symbols: Vec<String>) -> Result<Vec<String>, TiingoError> {
     if !(1..=MAX_WEBSOCKET_SYMBOLS).contains(&symbols.len()) {
         return Err(TiingoError::Validation(
-            "WebSocket subscriptions require between 1 and 100 equity symbols".into(),
+            "WebSocket subscriptions require between 1 and 100 symbols".into(),
         ));
     }
 
@@ -858,14 +937,14 @@ fn normalize_symbols(symbols: Vec<String>) -> Result<Vec<String>, TiingoError> {
             || symbol.ends_with('-')
         {
             return Err(TiingoError::Validation(
-                "equity symbols must use only ASCII letters, digits, or interior hyphens; wildcards and dots are not allowed"
+                "symbols must use only ASCII letters, digits, or interior hyphens, such as BRK-A, btcusd, or eurusd; wildcards, dots, and slashes are not allowed"
                     .into(),
             ));
         }
-        let symbol = symbol.to_ascii_uppercase();
+        let symbol = service.normalize_symbol(&symbol);
         if !seen.insert(symbol.clone()) {
             return Err(TiingoError::Validation(
-                "equity symbols must be unique after case normalization".into(),
+                "symbols must be unique after case normalization".into(),
             ));
         }
         normalized.push(symbol);
@@ -873,16 +952,19 @@ fn normalize_symbols(symbols: Vec<String>) -> Result<Vec<String>, TiingoError> {
     Ok(normalized)
 }
 
-fn normalize_mutation_symbols(symbols: Vec<String>) -> Result<Vec<String>, TiingoError> {
+fn normalize_mutation_symbols(
+    service: Service,
+    symbols: Vec<String>,
+) -> Result<Vec<String>, TiingoError> {
     if symbols.len() > MAX_WEBSOCKET_SYMBOLS {
         return Err(TiingoError::Validation(
-            "a WebSocket update may contain at most 100 equity symbols".into(),
+            "a WebSocket update may contain at most 100 symbols".into(),
         ));
     }
     if symbols.is_empty() {
         return Ok(symbols);
     }
-    normalize_symbols(symbols)
+    normalize_symbols(service, symbols)
 }
 
 fn map_connect_error(error: WebSocketError) -> TiingoError {
@@ -1076,17 +1158,14 @@ mod tests {
                 json!({
                     "eventName": "unsubscribe",
                     "authorization": "test-key",
-                    "eventData": {
-                        "subscriptionId": "expiry-initial-id",
-                        "tickers": ["AAPL"]
-                    }
+                    "eventData": {"thresholdLevel": 6, "tickers": ["AAPL"]}
                 })
             );
             socket
                 .send(Message::text(
                     json!({
                         "messageType": "I",
-                        "data": {"subscriptionId": "expiry-remove-id"},
+                        "data": {"thresholdLevel": "6", "tickers": ["msft"]},
                         "response": {"code": 200, "message": "updated"}
                     })
                     .to_string(),
@@ -1105,10 +1184,7 @@ mod tests {
                 json!({
                     "eventName": "subscribe",
                     "authorization": "test-key",
-                    "eventData": {
-                        "subscriptionId": "expiry-remove-id",
-                        "tickers": ["NVDA"]
-                    }
+                    "eventData": {"thresholdLevel": 6, "tickers": ["NVDA"]}
                 })
             );
             add_seen.send(()).expect("record pending add");
@@ -1175,14 +1251,17 @@ mod tests {
     #[tokio::test]
     async fn poll_snapshot_serializes_whole_wrapper_once_for_maximum_page() {
         let events = (1..=MAX_WEBSOCKET_POLL_EVENTS)
-            .map(|sequence| MarketDataEvent {
-                sequence: sequence as u64,
-                received_at: Utc::now(),
-                vendor_timestamp: None,
-                symbol: None,
-                duplicate: false,
-                out_of_order: false,
-                payload: serde_json::json!({"messageType": "U", "value": sequence}),
+            .map(|sequence| QueuedEvent {
+                event: MarketDataEvent {
+                    sequence: sequence as u64,
+                    received_at: Utc::now(),
+                    vendor_timestamp: None,
+                    symbol: None,
+                    duplicate: false,
+                    out_of_order: false,
+                    payload: serde_json::json!({"messageType": "U", "value": sequence}),
+                },
+                bytes: 0,
             })
             .collect::<VecDeque<_>>();
         let (cancel, _) = watch::channel(false);
@@ -1199,9 +1278,11 @@ mod tests {
                 events,
                 queue_bytes: 0,
                 next_sequence: MAX_WEBSOCKET_POLL_EVENTS as u64 + 1,
+                confirmed_sequence: 0,
                 seen_observations: RecentObservations::default(),
                 latest_timestamp_by_symbol: HashMap::new(),
                 symbols: vec!["AAPL".into()],
+                service: Service::Iex,
                 threshold_level: 6,
                 started_at: now,
                 last_access: now,
