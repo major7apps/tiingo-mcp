@@ -52,7 +52,7 @@ With `as_reported=true`, Tiingo documents statements as released, with SEC filin
 |---|---|---|---|---|
 | `get_stock_metadata` | `GET /tiingo/daily/{ticker}` | documented | Key capability dependent | D, L, Q |
 | `get_stock_prices` | `GET /tiingo/daily/{ticker}/prices` | documented | Key capability dependent | D, L, Q |
-| `get_bulk_eod_prices` | `GET /tiingo/daily/prices?format=csv` | documented | Bulk response; typed JSON output; no routine live smoke | D, Q |
+| `get_bulk_eod_prices` | `GET /tiingo/daily/prices?format=csv` | documented | Bulk response; typed JSON output in pages of 10,000 rows, with `columns`, `limit` and `offset` applied by this server and `totalRows` for the count; no routine live smoke | D, Q |
 | `get_ticker_metadata` | `GET /tiingo/daily/meta?columns=...` | vendor-supplied | Availability dependent; 1–32 allowlisted columns; no bulk live smoke | D, E, Q |
 | `get_supported_tickers` | `GET https://apimedia.tiingo.com/docs/tiingo/daily/supported_tickers.zip` | documented | Public file on another host; the API key is never sent; filters and pages of 1 to 1,000 rows are applied locally | D, L, Q |
 | `get_realtime_price` | `GET /iex/{ticker}` | documented | Full TOPS fields require IEX entitlement | D, L, E, Q |

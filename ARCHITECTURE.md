@@ -34,6 +34,7 @@ All REST families use `TiingoClient::get_bytes` through either `get_json` or `ge
 - adds the sensitive authorization header;
 - permits no more than three total attempts for safe transient failures;
 - caps `Retry-After` and exponential backoff at 30 seconds;
+- keeps every tool result below 9 MiB, because MCP clients built on the TypeScript SDK close the connection when one message passes 10 MiB: a result that would pass the limit with both copies keeps only the structured content, and a larger one becomes a `response_too_large` error;
 - streams and bounds the decoded response to 16 MiB before parsing, because the all-market IEX snapshot is about 11.2 MB; and
 - maps 401 to authentication, 403 to entitlement, 404 to not-found, and retryable failures to sanitized MCP tool errors.
 

@@ -1,5 +1,43 @@
 # Changelog
 
+## 2.4.0 (Unreleased)
+
+### Added
+
+- Five tools, for 43 in total: `get_supported_tickers`, `check_tiingo_connection`, `get_forex_metadata`, `get_crypto_top_of_book` and `get_news_bulk_files`.
+- Live subscriptions for crypto, forex and BOATS, next to IEX and consolidated stocks.
+- `isin` in `search_tiingo_assets`, `legacy` in the three forex price tools, `include_raw_exchange_data` in `get_crypto_quote` and `get_crypto_prices`, and `columns` in `get_iex_market_snapshot`.
+- `columns`, `limit` and `offset` in `get_bulk_eod_prices`.
+- Seven prompts: `watchlist-snapshot`, `monitor-live-prices`, `dividend-income-review`, `news-briefing`, `compare-fund-fees`, `crypto-yield-comparison` and `find-symbol`.
+- Server instructions that tell a model which tool to choose, suggestions for guide names and prompt arguments, and titles for tools, prompts and resources.
+- Cache hints and the server's name in results for clients that use MCP 2026-07-28.
+
+### Changed
+
+- Every tool has a new description that says what it returns, when to use it, which similar tool to use instead and what its limits are. Every input has a description too.
+- `get_bulk_eod_prices` returns 10,000 rows at a time and the total number of rows. Before, it returned all rows at once, which some clients could not receive.
+- `after_sequence` in `poll_market_data_subscription` confirms the events that a client has read, so the server can drop them. A client that keeps polling can follow a fast feed for the full 30 minutes. A cursor that points to dropped events returns an error with the oldest sequence that is still available.
+- The five older prompts use exact date ranges and the consolidated feed for current stock prices. They check `period` and `earnings_date`, and they compare stocks without a recommendation.
+- An unknown guide name returns a resource error that lists the guides.
+- The server announces only the features that it has. It no longer announces logging, a UI extension or list changes.
+- The size limit for responses from Tiingo is 16 MiB. It was 8 MiB, which was too small for the IEX snapshot of every ticker.
+
+### Fixed
+
+- `update_market_data_subscription` works again. Tiingo closed the connection after every update.
+- A result that is too large no longer breaks the connection to clients with a message limit of 10 MiB. Large results have only the structured content, and larger ones return the error `response_too_large`.
+- Clients that check results against the output schema, such as TypeScript SDK 1.x, now receive the error message of a failed call. Before, they showed a schema error.
+- Errors about a wrong input name the input and the expected format.
+- Wrong facts in the guides, including the news limit, crypto metadata and the codes of fundamental metrics.
+
+### Security
+
+- `get_news_bulk_files` leaves out Tiingo's download links, because they contain the API key. `get_supported_tickers` downloads a public file and never sends the key.
+
+### Dependencies
+
+- Updated rmcp to 3.17.0 and all other crates to their latest versions that support Rust 1.88. Added zip 9.7.3.
+
 ## 2.3.5 (2026-12-22)
 
 ### Changed
