@@ -55,6 +55,20 @@ gh workflow run mcp-registry.yml -f tag=v2.3.5
 
 Preview the generated file with `bash packaging/mcp-registry/server-json.sh v2.3.5`. A published registry version cannot be replaced.
 
+## Keep the directory listings current
+
+[Glama](https://glama.ai/mcp/servers/major7apps/tiingo-mcp) builds its own container from settings saved on its site (Admin > Dockerfile), not from this repository. Update them there if the way to install or start the server changes. They kept the old Python commands after 2.0.0, so the builds there failed until this was fixed on 2026-12-24.
+
+| Setting | Value |
+|---|---|
+| Build steps | `["apt-get update && apt-get install -y --no-install-recommends xz-utils","curl --proto '=https' --tlsv1.2 -LsSf https://github.com/major7apps/tiingo-mcp/releases/latest/download/tiingo-mcp-installer.sh \| TIINGO_MCP_INSTALL_DIR=/usr/local sh"]` |
+| CMD arguments | `["mcp-proxy","--","tiingo-mcp"]` |
+| Placeholder parameters | `{"TIINGO_API_KEY":"your_tiingo_api_key_here"}` |
+
+Auto-Release on Glama follows GitHub releases. After a release, check that Admin > Releases shows the new version. If it doesn't, use **Sync Server** under Admin > Repository, then **Build** under Admin > Dockerfile, and create the release from that build.
+
+[MCP Market](https://mcpmarket.com/server/tiingo) and [LobeHub](https://lobehub.com/mcp/major7apps-tiingo-mcp) keep a copy of the README. Use **Sync Now** on MCP Market's edit page and **Refresh Metadata** on LobeHub after the README changes.
+
 ## Verify the Windows installer
 
 The MSI installs the executable and offers PATH setup. Use a new terminal to check that `tiingo-mcp --version` works after installation. Also test MCP initialization, installation over an older MSI, and removal through Windows Settings.
