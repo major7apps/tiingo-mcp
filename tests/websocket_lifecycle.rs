@@ -5890,6 +5890,7 @@ async fn boats_without_the_add_on_fails_start_as_entitlement() {
         .expect_err("a missing add-on fails start");
 
     assert_eq!(error.payload().kind, "entitlement");
+    assert!(error.payload().message.contains("the live boats feed"));
     server.await.expect("mock server exits");
 }
 
@@ -6184,6 +6185,64 @@ async fn confirmed_events_make_room_while_an_update_is_pending() {
         error
             .to_string()
             .contains("oldest sequence still available is 11")
+    );
+
+    registry.shutdown().await;
+    server.await.expect("mock server exits");
+}
+
+/// Events that arrive while an update waits for its confirmation stay readable when a stop interrupts it.
+#[tokio::test]
+async fn stop_during_an_update_keeps_the_events_that_already_arrived() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+    let endpoint = format!("ws://{}", listener.local_addr().expect("listener address"));
+    let (delivered, received) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = accept_subscriber(&listener).await;
+        for index in 1..=2 {
+            send_json(&mut socket, iex_reference(index, index as f64)).await;
+        }
+        next_command(&mut socket).await;
+        for index in 3..=5 {
+            send_json(&mut socket, iex_reference(index, index as f64)).await;
+        }
+        // The client answers this ping only after it has read the events.
+        socket
+            .send(Message::Ping(Vec::new().into()))
+            .await
+            .expect("send ping");
+        while !matches!(socket.next().await, Some(Ok(Message::Pong(_)))) {}
+        delivered.send(()).expect("report delivery");
+        drain_until_close(socket).await;
+    });
+    let registry = registry_for(Service::Iex, &endpoint);
+    let started = registry
+        .start(start_request(Service::Iex, &["AAPL"]))
+        .await
+        .expect("subscription starts");
+    let update = tokio::spawn({
+        let (registry, id) = (registry.clone(), started.id.clone());
+        async move { registry.update(&id, add_msft()).await }
+    });
+    received.await.expect("events were delivered");
+
+    registry.stop(&started.id).await.expect("stop succeeds");
+    update
+        .await
+        .expect("update task joins")
+        .expect_err("stop interrupts the update");
+    let polled = registry
+        .poll(&started.id, 0)
+        .await
+        .expect("a stopped subscription can be read");
+    assert_eq!(polled.state, SubscriptionStatus::Stopped);
+    assert_eq!(
+        polled
+            .events
+            .iter()
+            .map(|event| event.sequence)
+            .collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5]
     );
 
     registry.shutdown().await;

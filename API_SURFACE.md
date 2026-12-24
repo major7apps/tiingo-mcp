@@ -1,6 +1,6 @@
 # API surface
 
-This is the maintained tool-to-upstream contract for the current 43-tool server. The original 17 tool names, required inputs, omission behavior, and results remain compatible with `tests/contract/baseline/v1-mcp.json`. The approved optional input-schema extensions below are explicit; the frozen baseline is not rewritten. The server exposes 39 REST tools and four finite upstream WebSocket lifecycle tools.
+This is the maintained tool-to-upstream contract for the current 43-tool server. The original 17 tool names, required inputs, omission behavior, and results remain compatible with `tests/contract/baseline/v1-mcp.json`, except that very large results have only structured content. The approved optional input-schema extensions below are explicit; the frozen baseline is not rewritten. The server exposes 39 REST tools and four finite upstream WebSocket lifecycle tools.
 
 Status means:
 
@@ -74,7 +74,7 @@ With `as_reported=true`, Tiingo documents statements as released, with SEC filin
 | `get_forex_quotes` | `GET /tiingo/fx/top?tickers=...` | beta | 1–100 explicit pairs | D, L, Q |
 | `get_forex_prices` | `GET /tiingo/fx/{ticker}/prices` | beta | Key capability dependent | D, L, Q |
 | `get_forex_metadata` | `GET /tiingo/fx` | beta | Whole catalog; the optional filter of 1 to 100 tickers is applied locally | D, L, Q |
-| `get_crypto_quote` | `GET /tiingo/crypto/prices` | documented | Omit tickers only with bulk intent | D, L, Q |
+| `get_crypto_quote` | `GET /tiingo/crypto/prices` | documented | Tiingo rejects a request without tickers | D, L, Q |
 | `get_crypto_prices` | `GET /tiingo/crypto/prices` | documented | Use bounded ticker/date filters for live checks | D, L, Q |
 | `get_crypto_top_of_book` | `GET /tiingo/crypto/top?tickers=...` | documented | 1 to 100 explicit tickers; Tiingo marks the route as deprecated, and the best bid can be above the best ask | D, L, Q |
 | `get_crypto_metadata` | `GET /tiingo/crypto` | documented | Filtered live check | D, L, Q |

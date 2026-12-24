@@ -185,7 +185,7 @@ The server writes only MCP protocol messages to stdout, and it writes diagnostic
 
 ## Tools
 
-The server keeps the 17 tools from releases before 2.1.0 compatible. Their names, required inputs, default behavior, and results are unchanged. Optional filters and ordering controls extend those inputs; [API_SURFACE.md](API_SURFACE.md#approved-rest-controls) lists the precise compatibility changes.
+The server keeps the 17 tools from releases before 2.1.0 compatible. Their names, required inputs, default behavior, and results are unchanged, except that very large results have only structured content. Optional filters and ordering controls extend those inputs; [API_SURFACE.md](API_SURFACE.md#approved-rest-controls) lists the precise compatibility changes.
 
 ### Stocks (EOD and security metadata)
 

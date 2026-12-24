@@ -673,6 +673,11 @@ fn invalid_prompt_arguments_say_how_to_correct_them() {
             "asset must contain only",
         ),
         (
+            "crypto-yield-comparison",
+            serde_json::json!({"platforms": ","}),
+            "platforms must contain 1 to 100",
+        ),
+        (
             "find-symbol",
             serde_json::json!({"query": "Apple", "asset_type": "bond"}),
             "stock, fund, crypto or forex",

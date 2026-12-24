@@ -2921,12 +2921,18 @@ async fn live_mcp_eod_data_is_consistent_accurate_and_timely() -> anyhow::Result
 async fn large_results_stay_below_the_message_size_that_clients_accept() {
     const CLIENT_LIMIT: usize = 10 * 1024 * 1024;
     let upstream = MockServer::start().await;
-    for (ticker, megabytes) in [("small", 1), ("large", 6), ("huge", 11)] {
+    // Quotes take three times as much space in a result with both copies, because the text escapes them again.
+    for (ticker, value) in [
+        ("small", "x".repeat(1_000_000)),
+        ("escaped", "\"".repeat(2_359_000)),
+        ("large", "x".repeat(6_000_000)),
+        ("huge", "x".repeat(11_000_000)),
+    ] {
         Mock::given(method("GET"))
             .and(path(format!("/tiingo/equity/intraday/{ticker}")))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(serde_json::json!([{
-                    "ticker": "x".repeat(megabytes * 1_000_000)
+                    "ticker": value
                 }])),
             )
             .mount(&upstream)
@@ -2934,7 +2940,7 @@ async fn large_results_stay_below_the_message_size_that_clients_accept() {
     }
     let connection = Connection::new(test_client(&upstream, "test-key")).await;
     let mut results = std::collections::BTreeMap::new();
-    for ticker in ["small", "large", "huge"] {
+    for ticker in ["small", "escaped", "large", "huge"] {
         let result = connection
             .client
             .call_tool(
@@ -2950,8 +2956,10 @@ async fn large_results_stay_below_the_message_size_that_clients_accept() {
 
     assert!(serde_json::from_str::<serde_json::Value>(&text("small")).is_ok());
 
-    assert_eq!(results["large"].is_error, Some(false));
-    assert!(text("large").contains("structuredContent"));
+    for name in ["escaped", "large"] {
+        assert_eq!(results[name].is_error, Some(false));
+        assert!(text(name).contains("structuredContent"));
+    }
     assert_eq!(
         results["large"].structured_content.as_ref().unwrap()["data"][0]["ticker"]
             .as_str()

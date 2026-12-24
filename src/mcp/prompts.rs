@@ -774,6 +774,11 @@ fn crypto_yield_comparison(arguments: &Arguments, _today: NaiveDate) -> Result<S
                 .filter(|item| !item.trim().is_empty())
                 .map(|item| code("platforms", item))
                 .collect::<Result<Vec<_>, _>>()?;
+            if !(1..=100).contains(&codes.len()) {
+                return Err(invalid(
+                    "platforms must contain 1 to 100 platform codes separated by commas".into(),
+                ));
+            }
             format!(" with platform_codes={}", json_array(&codes))
         }
         None => String::new(),

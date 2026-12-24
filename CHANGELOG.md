@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.4.0 (Unreleased)
+## 2.4.0 (2026-12-24)
 
 ### Added
 
@@ -20,6 +20,7 @@
 - The five older prompts use exact date ranges and the consolidated feed for current stock prices. They check `period` and `earnings_date`, and they compare stocks without a recommendation.
 - An unknown guide name returns a resource error that lists the guides.
 - The server announces only the features that it has. It no longer announces logging, a UI extension or list changes.
+- The Rust library API of this crate changed. It exists for the server and its tests, and it can change in any release.
 - The size limit for responses from Tiingo is 16 MiB. It was 8 MiB, which was too small for the IEX snapshot of every ticker.
 
 ### Fixed
@@ -28,6 +29,7 @@
 - A result that is too large no longer breaks the connection to clients with a message limit of 10 MiB. Large results have only the structured content, and larger ones return the error `response_too_large`.
 - Clients that check results against the output schema, such as TypeScript SDK 1.x, now receive the error message of a failed call. Before, they showed a schema error.
 - Errors about a wrong input name the input and the expected format.
+- Stopping a subscription during an update no longer drops the events that arrived before the stop.
 - Wrong facts in the guides, including the news limit, crypto metadata and the codes of fundamental metrics.
 
 ### Security

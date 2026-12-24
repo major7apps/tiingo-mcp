@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     future::Future,
     sync::{Arc, LazyLock},
 };
@@ -120,6 +120,7 @@ pub(super) async fn run_worker(
                 match command {
                     Some(WorkerCommand::Update { add_symbols, remove_symbols, response }) => {
                         let symbols_before_update = symbols.clone();
+                        let mut buffered_messages = BufferedTextMessages::default();
                         let update = run_with_session_control(
                             &session,
                             &mut cancel,
@@ -131,12 +132,24 @@ pub(super) async fn run_worker(
                                 &mut last_liveness,
                                 authorization.clone(),
                                 &acknowledged_subscription_ids,
+                                &mut buffered_messages,
                                 &mut symbols,
                                 add_symbols,
                                 remove_symbols,
                             ),
                         )
                         .await;
+                        if matches!(update, Controlled::Cancelled | Controlled::Expired) {
+                            // Events that arrived before the session ended stay readable.
+                            let _ = publish_buffered_messages(
+                                &session,
+                                &codec,
+                                &authorization,
+                                &acknowledged_subscription_ids,
+                                &mut buffered_messages,
+                            )
+                            .await;
+                        }
                         match update {
                             Controlled::Cancelled => {
                                 let error = TiingoError::Transport {
@@ -501,6 +514,7 @@ async fn apply_update(
     last_liveness: &mut Instant,
     authorization: Authorization,
     acknowledged_subscription_ids: &[SubscriptionId],
+    buffered_messages: &mut BufferedTextMessages,
     symbols: &mut Vec<String>,
     add_symbols: Vec<String>,
     remove_symbols: Vec<String>,
@@ -514,14 +528,14 @@ async fn apply_update(
         if changed_symbols.is_empty() {
             continue;
         }
-        let mut buffered_messages = BufferedTextMessages::default();
+        *buffered_messages = BufferedTextMessages::default();
         let acknowledged = send_update_and_ack(
             socket,
             codec,
             session,
             clock,
             last_liveness,
-            &mut buffered_messages,
+            buffered_messages,
             action,
             authorization.clone(),
             changed_symbols.clone(),
@@ -536,16 +550,14 @@ async fn apply_update(
             }
             session.data.lock().await.symbols = symbols.clone();
         }
-        if !buffered_messages.overflowed {
-            publish_buffered_messages(
-                session,
-                codec,
-                &authorization,
-                acknowledged_subscription_ids,
-                buffered_messages,
-            )
-            .await?;
-        }
+        publish_buffered_messages(
+            session,
+            codec,
+            &authorization,
+            acknowledged_subscription_ids,
+            buffered_messages,
+        )
+        .await?;
         acknowledged?;
     }
     Ok(())
@@ -631,7 +643,7 @@ struct BufferedTextMessage {
 
 #[derive(Default)]
 struct BufferedTextMessages {
-    messages: Vec<BufferedTextMessage>,
+    messages: VecDeque<BufferedTextMessage>,
     bytes: usize,
     overflowed: bool,
 }
@@ -657,7 +669,7 @@ async fn buffer_text_message(
         });
     }
     buffered_messages.bytes = buffered_messages.bytes.saturating_add(message_bytes);
-    buffered_messages.messages.push(BufferedTextMessage {
+    buffered_messages.messages.push_back(BufferedTextMessage {
         received_at,
         payload: payload.to_vec(),
     });
@@ -669,9 +681,13 @@ async fn publish_buffered_messages(
     codec: &ProtocolCodec,
     authorization: &Authorization,
     acknowledged_subscription_ids: &[SubscriptionId],
-    buffered_messages: BufferedTextMessages,
+    buffered_messages: &mut BufferedTextMessages,
 ) -> Result<(), TiingoError> {
-    for message in buffered_messages.messages {
+    if buffered_messages.overflowed {
+        return Ok(());
+    }
+    // A message leaves the buffer only after it is queued, so cancelling loses none.
+    while let Some(message) = buffered_messages.messages.front() {
         if matches!(
             queue_text_message(
                 session,
@@ -688,6 +704,7 @@ async fn publish_buffered_messages(
                 reason: "market-data queue overflowed while publishing an acknowledged update",
             });
         }
+        buffered_messages.messages.pop_front();
     }
     Ok(())
 }

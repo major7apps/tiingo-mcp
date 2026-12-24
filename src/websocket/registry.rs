@@ -536,6 +536,16 @@ impl MarketDataRegistry {
             armed: true,
         };
         let result = match timeout(WEBSOCKET_ACK_TIMEOUT, initial_rx).await {
+            // Plans differ by feed, so the error names the one that was refused.
+            Ok(Ok(Err(TiingoError::Entitlement { .. }))) => Err(TiingoError::Entitlement {
+                capability: match service {
+                    Service::Iex => "the live iex feed",
+                    Service::Consolidated => "the live consolidated feed",
+                    Service::Crypto => "the live crypto feed",
+                    Service::Forex => "the live forex feed",
+                    Service::Boats => "the live boats feed",
+                },
+            }),
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(TiingoError::Transport {
                 capability: CAPABILITY,
