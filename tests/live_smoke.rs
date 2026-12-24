@@ -151,10 +151,11 @@ fn require_live_api_key() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Measure bounded level-six acknowledgement, poll classification, and cleanup over three samples.
+/// Measure default-level acknowledgement, poll classification, and cleanup over three samples.
 async fn live_market_data_lifecycle(
     capability: &str,
     service: Service,
+    symbol: &str,
 ) -> anyhow::Result<LiveOutcome> {
     require_live_api_key()?;
     let api_key = std::env::var("TIINGO_API_KEY")?;
@@ -171,7 +172,7 @@ async fn live_market_data_lifecycle(
             Duration::from_secs(10),
             registry.start(StartRequest {
                 service,
-                symbols: vec!["AAPL".to_owned()],
+                symbols: vec![symbol.to_owned()],
                 threshold_level: None,
                 confirm_iex_market_data_agreement: false,
             }),
@@ -229,7 +230,7 @@ async fn live_market_data_lifecycle(
                 ));
             }
         };
-        let poll_outcome = classify_market_poll_for_service(&poll, service, &["AAPL"]);
+        let poll_outcome = classify_market_poll_for_service(&poll, service, &[symbol]);
         match stop {
             Ok(Ok(_)) => {}
             Ok(Err(error)) => {
@@ -281,13 +282,30 @@ async fn live_market_data_lifecycle(
 
 /// Run the shared bounded IEX/AAPL lifecycle smoke with explicit live credentials.
 async fn live_iex_level_six_single_ticker_websocket_run() -> anyhow::Result<()> {
-    live_market_data_lifecycle("IEX level-6 WebSocket", Service::Iex).await?;
+    live_market_data_lifecycle("IEX level-6 WebSocket", Service::Iex, "AAPL").await?;
     Ok(())
 }
 
 /// Run the shared bounded consolidated/AAPL lifecycle smoke with explicit live credentials.
 async fn live_consolidated_level_six_single_ticker_websocket_run() -> anyhow::Result<()> {
-    live_market_data_lifecycle("consolidated level-6 WebSocket", Service::Consolidated).await?;
+    live_market_data_lifecycle(
+        "consolidated level-6 WebSocket",
+        Service::Consolidated,
+        "AAPL",
+    )
+    .await?;
+    Ok(())
+}
+
+/// Run the shared bounded crypto trade lifecycle smoke with explicit live credentials.
+async fn live_crypto_single_pair_websocket_run() -> anyhow::Result<()> {
+    live_market_data_lifecycle("crypto level-5 WebSocket", Service::Crypto, "btcusd").await?;
+    Ok(())
+}
+
+/// Run the shared bounded forex quote lifecycle smoke with explicit live credentials.
+async fn live_forex_single_pair_websocket_run() -> anyhow::Result<()> {
+    live_market_data_lifecycle("forex level-4 WebSocket", Service::Forex, "eurusd").await?;
     Ok(())
 }
 
