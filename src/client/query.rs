@@ -192,6 +192,16 @@ pub struct NewsQuery {
     pub sort_by: Option<NewsSort>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct SupportedTickersQuery {
+    pub exchange: Option<String>,
+    pub asset_type: Option<String>,
+    pub price_currency: Option<String>,
+    pub ticker_prefix: Option<String>,
+    pub limit: Option<u32>,
+    pub offset: Option<u32>,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DateRange {
     pub start_date: Option<chrono::NaiveDate>,

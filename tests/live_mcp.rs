@@ -181,7 +181,7 @@ async fn close(mut client: RunningService<RoleClient, ()>) -> anyhow::Result<()>
 }
 
 #[tokio::test]
-#[ignore = "requires TIINGO_API_KEY; 32 bounded REST calls, at most 96 HTTP attempts"]
+#[ignore = "requires TIINGO_API_KEY; 37 bounded REST calls, at most 111 HTTP attempts"]
 async fn live_mcp_bounded_rest_end_to_end() -> anyhow::Result<()> {
     let client = connect(true).await?;
     let mut validated = 0;
@@ -356,7 +356,7 @@ fn bounded_rest_cases_are_unique_filtered_and_parseable() {
         .iter()
         .map(|case| case.tool)
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(names.len(), 32);
+    assert_eq!(names.len(), 37);
     assert_eq!(names.len(), REST_CASES.len());
     for case in REST_CASES {
         let arguments = case.arguments();
@@ -367,6 +367,13 @@ fn bounded_rest_cases_are_unique_filtered_and_parseable() {
             }
             "get_equity_realtime_snapshot" | "get_boats_snapshot" => {
                 assert_eq!(arguments["ticker"], "AAPL")
+            }
+            "get_supported_tickers" => assert_eq!(arguments["ticker_prefix"], "AAPL"),
+            "get_forex_metadata" => {
+                assert_eq!(arguments["tickers"], serde_json::json!(["eurusd"]))
+            }
+            "get_crypto_top_of_book" => {
+                assert_eq!(arguments["tickers"], serde_json::json!(["btcusd"]))
             }
             "get_crypto_quote" | "get_crypto_metadata" => {
                 assert_eq!(arguments["tickers"], "btcusd")

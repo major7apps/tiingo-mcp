@@ -6,7 +6,7 @@
 
 `tiingo-mcp` is a Rust [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server for stock market data from [Tiingo](https://www.tiingo.com). Use it with Claude Code, Claude Desktop, or another MCP client to request stock prices, forex rates, crypto prices, fund data, financial news, and company fundamentals.
 
-The server exposes 38 tools, and it also provides three fixed resources, one resource template, and five prompts. The tools cover these areas:
+The server exposes 43 tools, and it also provides three fixed resources, one resource template, and five prompts. The tools cover these areas:
 
 - End of day (EOD) stock prices, intraday IEX prices, and consolidated and overnight (BOATS) equity prices
 - Forex, crypto, Crypto Yield, and mutual fund and ETF fees
@@ -17,7 +17,7 @@ Prebuilt binaries are available for macOS, Linux, and Windows, so you can instal
 
 ## Install Tiingo MCP
 
-The release installers, MCPB bundles, and the crates.io package all install the same server with the 38 tools documented below. Choose one installation method, then [configure your MCP client](#configure-your-mcp-client). The desktop bundle includes the client configuration.
+The release installers, MCPB bundles, and the crates.io package all install the same server with the 43 tools documented below. Choose one installation method, then [configure your MCP client](#configure-your-mcp-client). The desktop bundle includes the client configuration.
 
 | System or use | Installation method |
 |---|---|
@@ -184,6 +184,7 @@ The server keeps the 17 tools from releases before 2.1.0 compatible. Their names
 | `get_stock_prices` | Historical raw and adjusted EOD prices and volume, with dividends, splits, optional columns and sorting |
 | `get_bulk_eod_prices` | The latest EOD prices for all tickers, with a list of tickers whose history needs a refresh |
 | `get_ticker_metadata` | Listing and security details supplied by Tiingo's data vendor |
+| `get_supported_tickers` | The stocks, ETFs, and mutual funds that Tiingo covers, filtered by exchange, asset type, currency, or ticker prefix, in pages of up to 1,000 rows |
 
 ### IEX prices
 
@@ -191,7 +192,7 @@ The server keeps the 17 tools from releases before 2.1.0 compatible. Their names
 |---|---|
 | `get_realtime_price` | Current IEX top of book price for one ticker, with optional after hours data |
 | `get_intraday_prices` | Intraday IEX price history for one ticker, with columns, after hours and gap filling options |
-| `get_iex_market_snapshot` | Current IEX snapshot for 1–100 selected tickers, or every ticker when the filter is omitted |
+| `get_iex_market_snapshot` | Current IEX snapshot for 1–100 selected tickers, or every ticker when the filter is omitted, with optional columns |
 
 ### Consolidated equity prices (24x5)
 
@@ -224,7 +225,13 @@ For consolidated OHLCV bars, call `get_equity_intraday_prices` with these argume
 
 | Tool | Description |
 |---|---|
-| `search_tiingo_assets` | Search by ticker or name, with exact matches, delisted assets and a result limit of 1–100 |
+| `search_tiingo_assets` | Search by ticker or name, with exact matches, delisted assets and a result limit of 1–100, or look up one ISIN |
+
+### Connection check
+
+| Tool | Description |
+|---|---|
+| `check_tiingo_connection` | Check that the server can reach Tiingo and that Tiingo accepts your API key |
 
 ### Crypto Yield
 
@@ -242,13 +249,15 @@ For consolidated OHLCV bars, call `get_equity_intraday_prices` with these argume
 | `get_forex_quote` | Current best bid and ask for one currency pair |
 | `get_forex_quotes` | Current best bid and ask for 1 to 100 currency pairs |
 | `get_forex_prices` | Historical forex prices |
+| `get_forex_metadata` | The currency pairs and metals that Tiingo covers, with an optional ticker filter |
 
 ### Crypto
 
 | Tool | Description |
 |---|---|
-| `get_crypto_quote` | Current prices for one or more crypto tickers, with exchange and interval filters |
-| `get_crypto_prices` | Historical crypto prices, with exchange and interval filters |
+| `get_crypto_quote` | Current prices for one or more crypto tickers, with exchange and interval filters and optional data for each exchange |
+| `get_crypto_prices` | Historical crypto prices, with exchange and interval filters and optional data for each exchange |
+| `get_crypto_top_of_book` | Best bid and ask across exchanges for 1 to 100 crypto tickers; Tiingo marks this endpoint as deprecated, and the best bid can be above the best ask |
 | `get_crypto_metadata` | Ticker metadata and supported exchanges |
 
 ### Financial news
@@ -256,6 +265,7 @@ For consolidated OHLCV bars, call `get_equity_intraday_prices` with these argume
 | Tool | Description |
 |---|---|
 | `get_news` | Search financial news articles by ticker, tag, source, or date |
+| `get_news_bulk_files` | List the files in Tiingo's bulk news archive, without the download links, which contain your API key |
 
 ### Company fundamentals
 
@@ -295,6 +305,8 @@ Optional controls are omitted from the Tiingo request unless you supply them, so
 
 Snapshot `tickers` accepts an array of 1–100 symbols. For consolidated equity and BOATS, choose either the existing single `ticker` or the new `tickers` array. Omitting both keeps the all-market behavior. Crypto `exchanges` accepts an array of exchange identifiers for current or historical prices. Search supports `exact_ticker_match`, `include_delisted`, and `limit` from 1 to 100.
 
+Search also accepts `isin` instead of `query`, for example `US0378331005`. Give exactly one of the two, and don't combine `isin` with the other search options, because Tiingo doesn't document what they do together. Forex quotes and prices accept `legacy`. If you leave it out, Tiingo uses FX Interbank, its consolidated feed, and `legacy=true` selects the older feed. Crypto quotes and prices accept `include_raw_exchange_data=true`, which adds the data of each exchange. The IEX snapshot accepts `columns`, and two columns cut the response for every ticker from about 11 MB to about 1.3 MB. Set `columns` when you ask for every ticker, because the full result is larger than some MCP clients accept.
+
 Intraday intervals accept positive whole-number minutes or hours, such as `45min` and `4hour`. IEX history uses those units only. Consolidated equity, BOATS and forex retain the existing `1day` input; Crypto and Crypto Yield also accept day multiples such as `2day`. EOD intervals remain `daily`, `weekly`, `monthly`, and `annually`.
 
 IEX history accepts `after_hours` and `force_fill`; BOATS history also accepts `force_fill`. Tiingo’s BOATS `after_hours` flag does not extend its 8pm–3:59am ET history window. See [the full request contract](API_SURFACE.md#approved-rest-controls) for query names, validation and exclusions.
@@ -309,7 +321,7 @@ A split or dividend changes a ticker's adjusted history. So if a row has `splitF
 
 Tiingo decides which data your key can reach, based on the features enabled for your account, and this project can't promise access based on a plan name. An HTTP 401 error means Tiingo rejected your API key. An HTTP 403 error means the key is valid, but your account doesn't include the data you asked for.
 
-Equity and fundamentals guidance was refreshed on **2026-11-21**. The broader access guidance was reviewed against official documentation on **2026-10-04** (`sources_as_of`); it does not guarantee the features enabled for a particular account.
+Equity and fundamentals guidance was refreshed on **2026-11-21**. The broader access guidance was reviewed against official documentation on **2026-12-24** (`sources_as_of`); it does not guarantee the features enabled for a particular account.
 
 Some data has extra rules:
 
@@ -318,7 +330,7 @@ Some data has extra rules:
 - Use BOATS for venue-native overnight data from 8pm to 3:59am ET with the separate BOATS entitlement. At 8pm ET prevClose switches to the current trading day's adjusted official close. Until available, prevClose uses the last trade before 8pm and prevDate is null.
 - Fund fee data needs enterprise or institutional access. Fundamentals, corporate actions, and Crypto Yield depend on your account's features, and Search is in early beta. The ticker metadata from `get_ticker_metadata` comes from a data vendor and may be missing, so a 404 error from it doesn't mean you should try a different endpoint.
 
-Every REST call uses API quota and bandwidth, and every live subscription uses bandwidth. To reduce use, request only the tickers and dates you need. The bulk and all ticker tools return large responses, so call them only when you need all of that data.
+Every REST call uses API quota and bandwidth, and every live subscription uses bandwidth. The one exception is `get_supported_tickers`, which downloads a public file of about 0.8 MB from another Tiingo host. It needs no API key and never sends yours. To reduce use, request only the tickers and dates you need. The bulk and all ticker tools return large responses, so call them only when you need all of that data.
 
 ## Resources
 
@@ -347,7 +359,7 @@ Each successful tool call returns the result twice, once as JSON text for older 
 
 When a subscription fails, `poll_market_data_subscription` returns the state `failed` and reports one of four reasons in `terminalError`, which are `authentication`, `entitlement`, `transport`, or `protocol`. The server doesn't pass along Tiingo's original error text. A subscription that closes for another reason, such as `data_gap`, `expired`, or `stopped`, reports that state and has no `terminalError`.
 
-The server retries a request only when the failure is temporary and a retry is safe, and it rejects responses larger than 8 MiB. Malformed WebSocket frames and invalid UTF-8 terminate the subscription as a protocol failure; abrupt transport loss can reconnect. Error-body reading stops once its bounded diagnostic prefix is full. It never includes the API key or the authorization header in errors that the client can see.
+The server retries a request only when the failure is temporary and a retry is safe, and it rejects REST responses larger than 16 MiB and WebSocket messages larger than 8 MiB. Malformed WebSocket frames and invalid UTF-8 terminate the subscription as a protocol failure; abrupt transport loss can reconnect. Error-body reading stops once its bounded diagnostic prefix is full. It never includes the API key or the authorization header in errors that the client can see.
 
 ## Development
 

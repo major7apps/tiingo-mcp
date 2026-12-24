@@ -2,7 +2,8 @@
 #[path = "support/live_cases.rs"]
 mod live_cases;
 use live_cases::{
-    MarketPollOutcome, ResponseShape, classify_market_poll, classify_market_poll_for_service,
+    BULK_NEWS_FILE, FOREX_CATALOG_ROW, MarketPollOutcome, ResponseShape, classify_market_poll,
+    classify_market_poll_for_service,
 };
 
 use std::{
@@ -15,7 +16,7 @@ use serde_json::Value;
 use tiingo_mcp::{
     client::{
         TiingoClient,
-        query::{DateRange, IntradayResample, NewsQuery},
+        query::{DateRange, IntradayResample, NewsQuery, SupportedTickersQuery},
     },
     error::TiingoError,
     websocket::{
@@ -491,6 +492,158 @@ async fn live_splits_by_ex_date_tiny_filter_run() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Validate the credential test route with the configured key.
+async fn live_connection_check_run() -> anyhow::Result<()> {
+    require_live_api_key()?;
+    let client = TiingoClient::from_env()?;
+
+    classify_samples("connection check", ResponseShape::ConnectionCheck, || {
+        client.check_tiingo_connection()
+    })
+    .await?;
+
+    Ok(())
+}
+
+/// Download the public ticker list once and validate one exchange and prefix.
+async fn live_supported_tickers_single_prefix_run() -> anyhow::Result<()> {
+    require_live_api_key()?;
+    let client = TiingoClient::from_env()?;
+
+    classify(
+        "supported tickers",
+        ResponseShape::SupportedTickers { ticker: "AAPL" },
+        client.get_supported_tickers(&SupportedTickersQuery {
+            exchange: Some("NASDAQ".to_owned()),
+            ticker_prefix: Some("AAPL".to_owned()),
+            ..SupportedTickersQuery::default()
+        }),
+    )
+    .await?;
+
+    Ok(())
+}
+
+/// Validate one locally filtered row of the forex and metals catalog.
+async fn live_forex_metadata_single_pair_run() -> anyhow::Result<()> {
+    require_live_api_key()?;
+    let client = TiingoClient::from_env()?;
+    let pairs = ["eurusd".to_owned()];
+
+    classify_samples("forex metadata", FOREX_CATALOG_ROW, || {
+        client.get_forex_metadata(Some(&pairs))
+    })
+    .await?;
+
+    Ok(())
+}
+
+/// Validate the deprecated crypto top-of-book route for one pair.
+async fn live_crypto_top_of_book_single_pair_run() -> anyhow::Result<()> {
+    require_live_api_key()?;
+    let client = TiingoClient::from_env()?;
+    let pairs = ["btcusd".to_owned()];
+
+    classify_samples(
+        "crypto top of book",
+        ResponseShape::CryptoQuote { ticker: "btcusd" },
+        || client.get_crypto_top_of_book(&pairs, None, None),
+    )
+    .await?;
+
+    Ok(())
+}
+
+/// Validate the bulk news file list, or record the entitlement response most plans get.
+async fn live_news_bulk_files_run() -> anyhow::Result<()> {
+    require_live_api_key()?;
+    let client = TiingoClient::from_env()?;
+
+    classify(
+        "bulk news files",
+        BULK_NEWS_FILE,
+        client.get_news_bulk_files(),
+    )
+    .await?;
+
+    Ok(())
+}
+
+/// Validate each added optional input once, always with a filter.
+async fn live_rest_parity_inputs_run() -> anyhow::Result<()> {
+    require_live_api_key()?;
+    let client = TiingoClient::from_env()?;
+    let pairs = ["eurusd".to_owned()];
+    let forex = ResponseShape::ForexQuote { ticker: "eurusd" };
+    let by_exchange = ResponseShape::RequiredRows {
+        identity: Some(("ticker", "btcusd")),
+        strings: &[],
+        numbers: &[],
+        objects: &["exchangeData"],
+    };
+    let stocks = ["AAPL".to_owned()];
+    let columns = ["ticker".to_owned(), "tngoLast".to_owned()];
+
+    classify(
+        "legacy forex quote",
+        forex,
+        client.get_forex_quote_with_options("eurusd", Some(true)),
+    )
+    .await?;
+    classify(
+        "legacy batch forex quote",
+        forex,
+        client.get_forex_quotes_with_options(&pairs, Some(true)),
+    )
+    .await?;
+    classify(
+        "legacy forex prices",
+        ResponseShape::PriceBar,
+        client.get_forex_prices_with_options(
+            "eurusd",
+            short_range(),
+            Some(IntradayResample::OneHour),
+            Some(true),
+        ),
+    )
+    .await?;
+    classify(
+        "crypto quote by exchange",
+        by_exchange,
+        client.get_crypto_quote_with_options(Some("btcusd"), None, None, Some(true)),
+    )
+    .await?;
+    classify(
+        "crypto prices by exchange",
+        by_exchange,
+        client.get_crypto_prices_with_options(
+            "btcusd",
+            short_range(),
+            Some(IntradayResample::OneHour),
+            None,
+            Some(true),
+        ),
+    )
+    .await?;
+    classify(
+        "ISIN search",
+        ResponseShape::SearchAsset,
+        client.search_tiingo_assets_with_options(None, Some("US0378331005"), None, None, None),
+    )
+    .await?;
+    classify(
+        "IEX snapshot with two columns",
+        ResponseShape::EquitySnapshot {
+            ticker: "AAPL",
+            price_fields: &["tngoLast"],
+        },
+        client.get_iex_market_snapshot_with_options(Some(&stocks), Some(&columns)),
+    )
+    .await?;
+
+    Ok(())
+}
+
 /// Validate representative filtered REST families and classify entitlement responses.
 async fn live_read_only_tiingo_capabilities_run() -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -752,6 +905,29 @@ fn specialized_live_families_require_their_documented_identity_and_fields() {
             ResponseShape::YieldMetric,
             serde_json::json!([{"date":"2024-01-01","close":1.0}]),
             serde_json::json!([{"date":"2024-01-01T00:00:00Z","closeSupplyRate":0.04}]),
+        ),
+        (
+            ResponseShape::ConnectionCheck,
+            serde_json::json!({"message":"Auth Token was not correct"}),
+            serde_json::json!({"message":"You successfully sent a request"}),
+        ),
+        (
+            ResponseShape::SupportedTickers { ticker: "AAPL" },
+            serde_json::json!({"totalMatches":0,"limit":100,"offset":0,"tickers":[]}),
+            serde_json::json!({"totalMatches":1,"limit":100,"offset":0,"tickers":[
+                {"ticker":"AAPL","exchange":"NASDAQ","assetType":"Stock","priceCurrency":"USD",
+                 "startDate":"1980-12-12","endDate":"2026-12-23"}
+            ]}),
+        ),
+        (
+            FOREX_CATALOG_ROW,
+            serde_json::json!([{"ticker":"eurusd"}]),
+            serde_json::json!([{"ticker":"eurusd","baseCurrency":"eur","quoteCurrency":"usd"}]),
+        ),
+        (
+            BULK_NEWS_FILE,
+            serde_json::json!([{"id":7}]),
+            serde_json::json!([{"id":7,"filename":"news.json.gz","batchType":"base"}]),
         ),
     ] {
         assert!(

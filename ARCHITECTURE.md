@@ -34,10 +34,14 @@ All REST families use `TiingoClient::get_bytes` through either `get_json` or `ge
 - adds the sensitive authorization header;
 - permits no more than three total attempts for safe transient failures;
 - caps `Retry-After` and exponential backoff at 30 seconds;
-- streams and bounds the decoded response to 8 MiB before parsing; and
+- streams and bounds the decoded response to 16 MiB before parsing, because the all-market IEX snapshot is about 11.2 MB; and
 - maps 401 to authentication, 403 to entitlement, 404 to not-found, and retryable failures to sanitized MCP tool errors.
 
 Optional REST controls are validated by family clients and forwarded only when supplied. Existing omission behavior is unchanged. Explicit ticker batches use the existing snapshot routes with a bounded query filter; date sorting, as-reported statements, exchange filters, search controls and validated interval multiples do not add tools. See [API_SURFACE.md](API_SURFACE.md#approved-rest-controls) for the exact input-schema extensions.
+
+Two routes need extra care because Tiingo's response could mislead or expose a secret. The connection check reads the message, because `/api/test/` answers a wrong key with HTTP 200. The bulk news list keeps only its documented fields without `url`, because that link contains the API key.
+
+`get_supported_tickers` is the only request to another host. It downloads one fixed public address on `apimedia.tiingo.com` with a separate HTTP client that refuses redirects, and it never sends the API key. The same 16 MiB limit applies to the download and to the unpacked CSV file.
 
 Error responses retain only a bounded diagnostic prefix. Reading stops as soon as that prefix is full, including when the remainder stalls. API-key redaction precedes publication and does not expose a key cut by the prefix boundary.
 

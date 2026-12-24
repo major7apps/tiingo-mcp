@@ -1,5 +1,8 @@
 use crate::{
-    client::query::{DateRange, EodResample, IexResample, IntradayResample, NewsQuery, NewsSort},
+    client::query::{
+        DateRange, EodResample, IexResample, IntradayResample, NewsQuery, NewsSort,
+        SupportedTickersQuery,
+    },
     error::TiingoError,
     websocket::{
         protocol::Service,
@@ -56,6 +59,30 @@ pub struct TickerMetadataArgs {
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct SupportedTickersArgs {
+    /// Exchange code to match in full, such as `NASDAQ`, `NYSE ARCA` or `NMFQS`. Letter case does not matter. Omit it for every exchange.
+    #[serde(default)]
+    pub exchange: Option<String>,
+    /// Asset type to match in full: `Stock`, `ETF` or `Mutual Fund`. Letter case does not matter. Omit it for every type.
+    #[serde(default)]
+    pub asset_type: Option<String>,
+    /// Price currency code to match in full, such as `USD`, `CNY`, `HKD` or `AUD`. Letter case does not matter. Omit it for every currency.
+    #[serde(default)]
+    pub price_currency: Option<String>,
+    /// First characters of the ticker, so `AAP` matches `AAPL` and `AAPU`. Letter case does not matter. Omit it for every ticker.
+    #[serde(default)]
+    pub ticker_prefix: Option<String>,
+    /// Most rows to return, from 1 to 1000. The default is 100.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 1000))]
+    pub limit: Option<u32>,
+    /// Number of matching rows to skip before the first returned row. The default is 0. For the next page, add `limit` to it until it reaches `totalMatches`.
+    #[serde(default)]
+    pub offset: Option<u32>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RealtimePriceArgs {
     pub ticker: String,
     #[serde(default)]
@@ -93,6 +120,9 @@ pub struct IexMarketSnapshotArgs {
     /// Optional 1–100 equity tickers, normalized to lowercase. Omit tickers for all-market data; prefer this filter for bounded requests.
     #[serde(default)]
     pub tickers: Option<Vec<String>>,
+    /// Response fields to return, 1 to 32 names such as `ticker` and `tngoLast`. Omit it for all fields. Set it when you omit `tickers`: the full all-market result is larger than some MCP clients accept, and those two names cut Tiingo's response from about 11 MB to about 1.3 MB.
+    #[serde(default)]
+    pub columns: Option<Vec<String>>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -175,7 +205,12 @@ pub struct FundFeeMetricsArgs {
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchTiingoAssetsArgs {
-    pub query: String,
+    /// Ticker or name text to search for, from 1 to 256 characters. Give either `query` or `isin`, not both.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// ISIN to look up, 12 characters such as `US0378331005`. Give either `query` or `isin`, not both. The other filters work only with `query`, because Tiingo does not document them for an ISIN lookup.
+    #[serde(default)]
+    pub isin: Option<String>,
     /// Optional exact ticker matching instead of broader asset-name matching; omission preserves Tiingo defaults.
     #[serde(default)]
     pub exact_ticker_match: Option<bool>,
@@ -186,6 +221,11 @@ pub struct SearchTiingoAssetsArgs {
     #[serde(default)]
     pub limit: Option<u32>,
 }
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("properties" = {}))]
+pub struct ConnectionCheckArgs {}
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -232,12 +272,18 @@ pub struct CryptoYieldMetricsArgs {
 #[serde(deny_unknown_fields)]
 pub struct ForexQuoteArgs {
     pub ticker: String,
+    /// Price feed to read. `false`, or leaving it out, uses FX Interbank, the consolidated feed. `true` uses the older legacy feed, which covers fewer pairs. A compliance-tier account must send `true`, or Tiingo returns an entitlement error.
+    #[serde(default)]
+    pub legacy: Option<bool>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ForexQuotesArgs {
     pub tickers: Vec<String>,
+    /// Price feed to read. `false`, or leaving it out, uses FX Interbank, the consolidated feed. `true` uses the older legacy feed, which covers fewer pairs. A compliance-tier account must send `true`, or Tiingo returns an entitlement error.
+    #[serde(default)]
+    pub legacy: Option<bool>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -254,6 +300,17 @@ pub struct ForexPricesArgs {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub resample_freq: Option<IntradayResample>,
+    /// Price feed to read. `false`, or leaving it out, uses FX Interbank, the consolidated feed. Its history starts on 2026-12-07, and Tiingo fills earlier dates from the legacy feed. `true` uses only the legacy feed, which covers fewer pairs. A compliance-tier account must send `true`, or Tiingo returns an entitlement error.
+    #[serde(default)]
+    pub legacy: Option<bool>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForexMetadataArgs {
+    /// Tickers to keep, 1 to 100 values such as `eurusd` or `xauusd`. Letter case does not matter. This server filters the list, because Tiingo has no filter for it. Omit it for the whole catalog.
+    #[serde(default)]
+    pub tickers: Option<Vec<String>>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -268,6 +325,22 @@ pub struct CryptoQuoteArgs {
     /// Optional 1–100 exchange identifiers; identifier case and order are preserved. Omit to use Tiingo defaults.
     #[serde(default)]
     pub exchanges: Option<Vec<String>>,
+    /// Send `true` to add `exchangeData`, the same data for each exchange. Omit it to get only the combined data.
+    #[serde(default)]
+    pub include_raw_exchange_data: Option<bool>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CryptoTopOfBookArgs {
+    /// Crypto pairs to read, 1 to 100 values such as `btcusd`. Letter case does not matter.
+    pub tickers: Vec<String>,
+    /// Exchanges to read, 1 to 100 codes such as `GDAX` or `POLONIEX`. Codes are sent exactly as given. Omit it to let Tiingo choose the exchanges.
+    #[serde(default)]
+    pub exchanges: Option<Vec<String>>,
+    /// Send `true` to add `exchangeData`, the same data for each exchange. Omit it to get only the combined data.
+    #[serde(default)]
+    pub include_raw_exchange_data: Option<bool>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -287,6 +360,9 @@ pub struct CryptoPricesArgs {
     /// Optional 1–100 exchange identifiers; identifier case and order are preserved. Omit to use Tiingo defaults.
     #[serde(default)]
     pub exchanges: Option<Vec<String>>,
+    /// Send `true` to add `exchangeData`, the same data for each exchange. Omit it to get only the combined data.
+    #[serde(default)]
+    pub include_raw_exchange_data: Option<bool>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -321,6 +397,11 @@ pub struct NewsArgs {
     #[schemars(with = "Option<String>")]
     pub sort_by: Option<NewsSort>,
 }
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend("properties" = {}))]
+pub struct NewsBulkFilesArgs {}
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -633,6 +714,38 @@ impl TiingoServer {
         tool_result(self.client.get_ticker_metadata(&args.columns).await)
     }
 
+    /// Expose filtered pages of Tiingo's public ticker list over MCP.
+    #[rmcp::tool(
+        description = "List the stocks, ETFs and mutual funds that Tiingo covers, with exchange, \
+            asset type, price currency, and first and last price dates. Use it to browse or count \
+            a whole exchange or asset type. To find one asset by name use `search_tiingo_assets`, \
+            and for details about a known ticker use `get_stock_metadata`. The result has \
+            `tickers` and `totalMatches`, the number of matching rows before paging. Filters are \
+            combined. Without filters it lists about 110,000 rows, 100 at a time. A date that \
+            Tiingo leaves empty is null. The list is a public Tiingo file, so the API key is not \
+            needed and is not sent. Every call downloads the whole file again, about 0.8 MB, so \
+            ask for one large page instead of many small ones.",
+        annotations(read_only_hint = true, open_world_hint = true),
+        output_schema = structured_output_schema()
+    )]
+    async fn get_supported_tickers(
+        &self,
+        Parameters(args): Parameters<SupportedTickersArgs>,
+    ) -> CallToolResult {
+        tool_result(
+            self.client
+                .get_supported_tickers(&SupportedTickersQuery {
+                    exchange: args.exchange,
+                    asset_type: args.asset_type,
+                    price_currency: args.price_currency,
+                    ticker_prefix: args.ticker_prefix,
+                    limit: args.limit,
+                    offset: args.offset,
+                })
+                .await,
+        )
+    }
+
     #[rmcp::tool(
         description = "Get the current real-time IEX top-of-book price for a stock.\n\nArgs:\n    ticker: Stock ticker symbol (e.g. AAPL).\n    after_hours: Include after-hours pricing data.",
         output_schema = structured_output_schema()
@@ -682,7 +795,10 @@ impl TiingoServer {
     ) -> CallToolResult {
         tool_result(
             self.client
-                .get_iex_market_snapshot_with_tickers(args.tickers.as_deref())
+                .get_iex_market_snapshot_with_options(
+                    args.tickers.as_deref(),
+                    args.columns.as_deref(),
+                )
                 .await,
         )
     }
@@ -802,13 +918,33 @@ impl TiingoServer {
         tool_result(
             self.client
                 .search_tiingo_assets_with_options(
-                    &args.query,
+                    args.query.as_deref(),
+                    args.isin.as_deref(),
                     args.exact_ticker_match,
                     args.include_delisted,
                     args.limit,
                 )
                 .await,
         )
+    }
+
+    /// Expose Tiingo's credential test over MCP.
+    #[rmcp::tool(
+        description = "Check that this server can reach Tiingo and that Tiingo accepts the \
+            configured API key. Use it first when you set up the server, or when another tool \
+            returns an authentication, configuration or transport error. It takes no input and \
+            returns Tiingo's confirmation message. A missing key gives a configuration error, and \
+            a rejected key gives an authentication error. A success says nothing about access to \
+            data: any single dataset can still return an entitlement error, because that depends \
+            on your Tiingo plan.",
+        annotations(read_only_hint = true, open_world_hint = true),
+        output_schema = structured_output_schema()
+    )]
+    async fn check_tiingo_connection(
+        &self,
+        Parameters(_args): Parameters<ConnectionCheckArgs>,
+    ) -> CallToolResult {
+        tool_result(self.client.check_tiingo_connection().await)
     }
 
     #[rmcp::tool(
@@ -884,7 +1020,11 @@ impl TiingoServer {
         &self,
         Parameters(args): Parameters<ForexQuoteArgs>,
     ) -> CallToolResult {
-        tool_result(self.client.get_forex_quote(&args.ticker).await)
+        tool_result(
+            self.client
+                .get_forex_quote_with_options(&args.ticker, args.legacy)
+                .await,
+        )
     }
 
     #[rmcp::tool(
@@ -895,7 +1035,11 @@ impl TiingoServer {
         &self,
         Parameters(args): Parameters<ForexQuotesArgs>,
     ) -> CallToolResult {
-        tool_result(self.client.get_forex_quotes(&args.tickers).await)
+        tool_result(
+            self.client
+                .get_forex_quotes_with_options(&args.tickers, args.legacy)
+                .await,
+        )
     }
 
     /// Expose forex history with documented interval syntax over MCP.
@@ -909,11 +1053,36 @@ impl TiingoServer {
     ) -> CallToolResult {
         tool_result(
             self.client
-                .get_forex_prices(
+                .get_forex_prices_with_options(
                     &args.ticker,
                     range(args.start_date, args.end_date),
                     args.resample_freq,
+                    args.legacy,
                 )
+                .await,
+        )
+    }
+
+    /// Expose the forex and metals catalog with a local ticker filter over MCP.
+    #[rmcp::tool(
+        description = "List the currency pairs and metals that Tiingo covers, with ticker, base \
+            currency, quote currency, name and description. Use it to find the ticker that \
+            `get_forex_quote`, `get_forex_quotes` and `get_forex_prices` need, because \
+            `search_tiingo_assets` does not cover currency pairs. The list also has some \
+            reference symbols, such as `us100usd`, which are not official index values. It \
+            returns no prices. Without `tickers` it returns the whole catalog, about 34 KB. \
+            Unknown tickers are left out without an error, so compare the result with your \
+            request.",
+        annotations(read_only_hint = true, open_world_hint = true),
+        output_schema = structured_output_schema()
+    )]
+    async fn get_forex_metadata(
+        &self,
+        Parameters(args): Parameters<ForexMetadataArgs>,
+    ) -> CallToolResult {
+        tool_result(
+            self.client
+                .get_forex_metadata(args.tickers.as_deref())
                 .await,
         )
     }
@@ -933,6 +1102,34 @@ impl TiingoServer {
                     args.tickers.as_deref(),
                     args.resample_freq,
                     args.exchanges.as_deref(),
+                    args.include_raw_exchange_data,
+                )
+                .await,
+        )
+    }
+
+    /// Expose the deprecated crypto top-of-book route over MCP.
+    #[rmcp::tool(
+        description = "Get the best bid and best ask across exchanges for 1 to 100 crypto pairs, \
+            with sizes, exchange names and the last trade. Tiingo marks this endpoint as \
+            deprecated, because prices from different exchanges can disagree: the best bid can be \
+            above the best ask. Use it only when you need bid and ask prices. For the last price \
+            use `get_crypto_quote`, and for history use `get_crypto_prices`. Unknown pairs are \
+            left out without an error, so compare the result with your request. Set \
+            `include_raw_exchange_data` to see the quote of each exchange.",
+        annotations(read_only_hint = true, open_world_hint = true),
+        output_schema = structured_output_schema()
+    )]
+    async fn get_crypto_top_of_book(
+        &self,
+        Parameters(args): Parameters<CryptoTopOfBookArgs>,
+    ) -> CallToolResult {
+        tool_result(
+            self.client
+                .get_crypto_top_of_book(
+                    &args.tickers,
+                    args.exchanges.as_deref(),
+                    args.include_raw_exchange_data,
                 )
                 .await,
         )
@@ -954,6 +1151,7 @@ impl TiingoServer {
                     range(args.start_date, args.end_date),
                     args.resample_freq,
                     args.exchanges.as_deref(),
+                    args.include_raw_exchange_data,
                 )
                 .await,
         )
@@ -993,6 +1191,25 @@ impl TiingoServer {
                 })
                 .await,
         )
+    }
+
+    /// Expose the bulk news file list, without its credential-bearing links, over MCP.
+    #[rmcp::tool(
+        description = "List the files in Tiingo's bulk news archive, with ID, file name, batch \
+            type (`base` or `incremental`), date range and file sizes in bytes. The start date is \
+            included in a file and the end date is not. Use it to plan a full news import. To \
+            read or filter single articles use `get_news`. This tool does not download files. It \
+            leaves out Tiingo's download links, because they contain your API key. To fetch a \
+            file, request `https://api.tiingo.com/tiingo/news/bulk_download/<id>` yourself with \
+            your own key. An account without access to the archive gets an entitlement error.",
+        annotations(read_only_hint = true, open_world_hint = true),
+        output_schema = structured_output_schema()
+    )]
+    async fn get_news_bulk_files(
+        &self,
+        Parameters(_args): Parameters<NewsBulkFilesArgs>,
+    ) -> CallToolResult {
+        tool_result(self.client.get_news_bulk_files().await)
     }
 
     #[rmcp::tool(

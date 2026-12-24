@@ -712,7 +712,7 @@ async fn manually_constructed_invalid_resample_values_never_reach_tiingo() {
             let result = match operation {
                 "crypto quote" => {
                     client
-                        .get_crypto_quote_with_options(Some("btcusd"), resample, None)
+                        .get_crypto_quote_with_options(Some("btcusd"), resample, None, None)
                         .await
                 }
                 "crypto prices" => {
@@ -759,4 +759,258 @@ async fn manually_constructed_invalid_resample_values_never_reach_tiingo() {
     }
 
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+/// Return every request as its path and sorted query pairs, in arrival order.
+async fn recorded_requests(server: &MockServer) -> Vec<(String, Vec<(String, String)>)> {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|request| {
+            let mut query = request
+                .url
+                .query_pairs()
+                .map(|(name, value)| (name.into_owned(), value.into_owned()))
+                .collect::<Vec<_>>();
+            query.sort_unstable();
+            (request.url.path().to_owned(), query)
+        })
+        .collect()
+}
+
+fn pairs(values: &[(&str, &str)]) -> Vec<(String, String)> {
+    values
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+#[tokio::test]
+async fn crypto_top_of_book_and_raw_exchange_data_use_exact_queries() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+        .mount(&server)
+        .await;
+    let client = TiingoClient::new(test_config(Url::parse(&server.uri()).unwrap())).unwrap();
+    let tickers = [" BTCUSD ".to_owned(), "ethusd".to_owned()];
+    let exchanges = ["GDAX".to_owned(), "KRAKEN".to_owned()];
+
+    client
+        .get_crypto_top_of_book(&tickers, None, None)
+        .await
+        .unwrap();
+    client
+        .get_crypto_top_of_book(&tickers[..1], Some(&exchanges), Some(true))
+        .await
+        .unwrap();
+    client
+        .get_crypto_quote_with_options(Some("btcusd"), None, None, Some(true))
+        .await
+        .unwrap();
+    client
+        .get_crypto_prices_with_options("btcusd", DateRange::default(), None, None, Some(false))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        recorded_requests(&server).await,
+        vec![
+            (
+                "/tiingo/crypto/top".to_owned(),
+                pairs(&[("tickers", "btcusd,ethusd")])
+            ),
+            (
+                "/tiingo/crypto/top".to_owned(),
+                pairs(&[
+                    ("exchanges", "GDAX,KRAKEN"),
+                    ("includeRawExchangeData", "true"),
+                    ("tickers", "btcusd"),
+                ])
+            ),
+            (
+                "/tiingo/crypto/prices".to_owned(),
+                pairs(&[("includeRawExchangeData", "true"), ("tickers", "btcusd")])
+            ),
+            (
+                "/tiingo/crypto/prices".to_owned(),
+                pairs(&[("includeRawExchangeData", "false"), ("tickers", "btcusd")])
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn crypto_top_of_book_rejects_invalid_lists_before_requesting_tiingo() {
+    let server = MockServer::start().await;
+    let client = TiingoClient::new(test_config(Url::parse(&server.uri()).unwrap())).unwrap();
+    let valid = ["btcusd".to_owned()];
+
+    for (tickers, exchanges) in [
+        (vec![], None),
+        (vec!["btcusd".to_owned(); 101], None),
+        (vec!["btcusd,ethusd".to_owned()], None),
+        (valid.to_vec(), Some(vec![])),
+    ] {
+        assert!(matches!(
+            client
+                .get_crypto_top_of_book(&tickers, exchanges.as_deref(), None)
+                .await,
+            Err(tiingo_mcp::error::TiingoError::Validation(_))
+        ));
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn search_accepts_an_isin_instead_of_a_query() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/tiingo/utilities/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+        .mount(&server)
+        .await;
+    let client = TiingoClient::new(test_config(Url::parse(&server.uri()).unwrap())).unwrap();
+
+    client
+        .search_tiingo_assets_with_options(None, Some(" us0378331005 "), None, None, None)
+        .await
+        .unwrap();
+    let valid = Some("US0378331005");
+    for (query, isin, exact, delisted, limit) in [
+        (None, None, None, None, None),
+        (Some("AAPL"), valid, None, None, None),
+        (None, valid, Some(true), None, None),
+        (None, valid, None, Some(false), None),
+        (None, valid, None, None, Some(1)),
+        (None, Some(""), None, None, None),
+        (None, Some("BBG000B9XRY4X"), None, None, None),
+        (None, Some("037833100"), None, None, None),
+        (None, Some("US037833100X"), None, None, None),
+        (None, Some("120378331005"), None, None, None),
+        (None, Some("US03783-1005"), None, None, None),
+    ] {
+        assert!(
+            matches!(
+                client
+                    .search_tiingo_assets_with_options(query, isin, exact, delisted, limit)
+                    .await,
+                Err(tiingo_mcp::error::TiingoError::Validation(_))
+            ),
+            "{query:?} {isin:?} {exact:?} {delisted:?} {limit:?}"
+        );
+    }
+
+    assert_eq!(
+        recorded_requests(&server).await,
+        vec![(
+            "/tiingo/utilities/search".to_owned(),
+            pairs(&[("isin", "US0378331005")])
+        )]
+    );
+}
+
+#[tokio::test]
+async fn news_bulk_files_keep_only_the_documented_fields_without_the_token_url() {
+    let server = MockServer::start().await;
+    let file = serde_json::json!({
+        "id": 7,
+        "filename": "news_2026-12-23.json.gz",
+        "batchType": "incremental",
+        "startDate": "2026-12-23T00:00:00Z",
+        "endDate": "2026-12-24T00:00:00Z",
+        "fileSizeCompressed": 1024,
+        "fileSizeUncompressed": 8192
+    });
+    let mut upstream = file.clone();
+    let link = "https://api.tiingo.com/tiingo/news/bulk_download/7?token=test-key";
+    upstream["url"] = link.into();
+    upstream["mirrorUrl"] = link.into();
+    Mock::given(method("GET"))
+        .and(path("/tiingo/news/bulk_download"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([upstream])))
+        .mount(&server)
+        .await;
+    let client = TiingoClient::new(test_config(Url::parse(&server.uri()).unwrap())).unwrap();
+
+    assert_eq!(
+        client.get_news_bulk_files().await.unwrap(),
+        serde_json::json!([file])
+    );
+    assert_eq!(
+        recorded_requests(&server).await,
+        vec![("/tiingo/news/bulk_download".to_owned(), vec![])]
+    );
+}
+
+#[tokio::test]
+async fn news_bulk_files_reject_other_shapes_without_exposing_the_token() {
+    for body in [
+        serde_json::json!({"url": "https://example.test/?token=test-key"}),
+        serde_json::json!(["https://example.test/?token=test-key"]),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+        let client = TiingoClient::new(test_config(Url::parse(&server.uri()).unwrap())).unwrap();
+
+        let error = client.get_news_bulk_files().await.unwrap_err();
+        assert!(matches!(
+            error,
+            tiingo_mcp::error::TiingoError::Decode { .. }
+        ));
+        assert!(!format!("{error:?} {error} {}", error.payload().message).contains("test-key"));
+    }
+}
+
+#[tokio::test]
+async fn connection_check_reads_the_message_because_every_reply_is_http_200() {
+    use tiingo_mcp::error::TiingoError;
+    let success = serde_json::json!({"message": "You successfully sent a request"});
+    for (body, expected) in [
+        (success.clone(), "success"),
+        (
+            serde_json::json!({"message": "Auth Token was not correct"}),
+            "authentication",
+        ),
+        (
+            serde_json::json!({"message": "You did not set the content type to 'application/json'"}),
+            "decode",
+        ),
+        (serde_json::json!({"message": "Something new"}), "decode"),
+        (serde_json::json!([]), "decode"),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/test/"))
+            .and(wiremock::matchers::header(
+                "content-type",
+                "application/json",
+            ))
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Token test-key",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&body))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = TiingoClient::new(test_config(Url::parse(&server.uri()).unwrap())).unwrap();
+
+        let result = client.check_tiingo_connection().await;
+        match expected {
+            "success" => assert_eq!(result.unwrap(), success),
+            "authentication" => {
+                assert!(matches!(result, Err(TiingoError::Authentication { .. })))
+            }
+            _ => assert!(
+                matches!(result, Err(TiingoError::Decode { .. })),
+                "{body} gave {result:?}"
+            ),
+        }
+    }
 }

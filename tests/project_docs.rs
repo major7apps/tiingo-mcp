@@ -226,7 +226,7 @@ async fn api_surface_uses_exact_rows_vocab_sources_and_live_inventory() {
         "## Checked-in ignored live smokes",
     );
     let rows = markdown_table_rows(implemented);
-    assert_eq!(rows.len(), 38);
+    assert_eq!(rows.len(), 43);
     let approved_statuses = BTreeSet::from(["documented", "beta", "vendor-supplied", "lifecycle"]);
     let approved_classes = BTreeSet::from(["D", "L", "E", "Q"]);
     let mut tools = BTreeMap::new();
@@ -301,7 +301,7 @@ async fn embedded_references_parse_and_match_the_discovered_public_counts() {
         .iter()
         .map(|tool| tool.name.as_ref())
         .collect::<BTreeSet<_>>();
-    assert_eq!(tools.len(), 38);
+    assert_eq!(tools.len(), 43);
     assert_eq!(
         connection
             .client
@@ -413,13 +413,16 @@ fn root_project_reference_links_resolve_and_claude_uses_the_canonical_guide() {
         "tickers",
         "exchanges",
         "resample_freq",
+        "legacy",
+        "include_raw_exchange_data",
+        "isin",
     ] {
         assert!(
             api_surface.contains(&format!("`{control}`")),
             "API_SURFACE.md omitted approved control {control}"
         );
     }
-    assert!(api_surface.contains("`sources_as_of: 2026-10-04`"));
+    assert!(api_surface.contains("`sources_as_of: 2026-12-24`"));
 
     let architecture = read_root_file("ARCHITECTURE.md");
     assert!(
@@ -434,12 +437,12 @@ fn root_project_reference_links_resolve_and_claude_uses_the_canonical_guide() {
         "README.md must document sanitized terminal WebSocket classifications"
     );
     assert!(
-        readme.contains("the crates.io package all install the same server with the 38 tools"),
-        "README.md must describe the published 38-tool surface"
+        readme.contains("the crates.io package all install the same server with the 43 tools"),
+        "README.md must describe the published 43-tool surface"
     );
     assert!(
-        readme.contains("The server exposes 38 tools"),
-        "README.md must identify the released 38-tool surface"
+        readme.contains("The server exposes 43 tools"),
+        "README.md must identify the released 43-tool surface"
     );
     assert!(
         architecture.contains("frame and reassembled-message limits"),

@@ -390,7 +390,7 @@ struct ExpectedToolSchema {
     optional: &'static [&'static str],
 }
 
-const EXPECTED_TOOL_SCHEMAS: [ExpectedToolSchema; 36] = [
+const EXPECTED_TOOL_SCHEMAS: [ExpectedToolSchema; 41] = [
     ExpectedToolSchema {
         name: "get_stock_metadata",
         properties: &["ticker"],
@@ -439,21 +439,43 @@ const EXPECTED_TOOL_SCHEMAS: [ExpectedToolSchema; 36] = [
     },
     ExpectedToolSchema {
         name: "get_forex_quote",
-        properties: &["ticker"],
+        properties: &["ticker", "legacy"],
         required: &["ticker"],
-        optional: &[],
+        optional: &["legacy"],
     },
     ExpectedToolSchema {
         name: "get_forex_prices",
-        properties: &["ticker", "start_date", "end_date", "resample_freq"],
+        properties: &[
+            "ticker",
+            "start_date",
+            "end_date",
+            "resample_freq",
+            "legacy",
+        ],
         required: &["ticker"],
-        optional: &["start_date", "end_date", "resample_freq"],
+        optional: &["start_date", "end_date", "resample_freq", "legacy"],
     },
     ExpectedToolSchema {
         name: "get_crypto_quote",
-        properties: &["tickers", "exchanges", "resample_freq"],
+        properties: &[
+            "tickers",
+            "exchanges",
+            "resample_freq",
+            "include_raw_exchange_data",
+        ],
         required: &[],
-        optional: &["tickers", "exchanges", "resample_freq"],
+        optional: &[
+            "tickers",
+            "exchanges",
+            "resample_freq",
+            "include_raw_exchange_data",
+        ],
+    },
+    ExpectedToolSchema {
+        name: "get_crypto_top_of_book",
+        properties: &["tickers", "exchanges", "include_raw_exchange_data"],
+        required: &["tickers"],
+        optional: &["exchanges", "include_raw_exchange_data"],
     },
     ExpectedToolSchema {
         name: "get_crypto_prices",
@@ -463,9 +485,16 @@ const EXPECTED_TOOL_SCHEMAS: [ExpectedToolSchema; 36] = [
             "end_date",
             "resample_freq",
             "exchanges",
+            "include_raw_exchange_data",
         ],
         required: &["tickers"],
-        optional: &["start_date", "end_date", "resample_freq", "exchanges"],
+        optional: &[
+            "start_date",
+            "end_date",
+            "resample_freq",
+            "exchanges",
+            "include_raw_exchange_data",
+        ],
     },
     ExpectedToolSchema {
         name: "get_crypto_metadata",
@@ -541,15 +570,41 @@ const EXPECTED_TOOL_SCHEMAS: [ExpectedToolSchema; 36] = [
     },
     ExpectedToolSchema {
         name: "get_iex_market_snapshot",
-        properties: &["tickers"],
+        properties: &["tickers", "columns"],
         required: &[],
-        optional: &["tickers"],
+        optional: &["tickers", "columns"],
+    },
+    ExpectedToolSchema {
+        name: "get_supported_tickers",
+        properties: &[
+            "exchange",
+            "asset_type",
+            "price_currency",
+            "ticker_prefix",
+            "limit",
+            "offset",
+        ],
+        required: &[],
+        optional: &[
+            "exchange",
+            "asset_type",
+            "price_currency",
+            "ticker_prefix",
+            "limit",
+            "offset",
+        ],
     },
     ExpectedToolSchema {
         name: "get_forex_quotes",
-        properties: &["tickers"],
+        properties: &["tickers", "legacy"],
         required: &["tickers"],
-        optional: &[],
+        optional: &["legacy"],
+    },
+    ExpectedToolSchema {
+        name: "get_forex_metadata",
+        properties: &["tickers"],
+        required: &[],
+        optional: &["tickers"],
     },
     ExpectedToolSchema {
         name: "get_distributions_by_ex_date",
@@ -631,9 +686,33 @@ const EXPECTED_TOOL_SCHEMAS: [ExpectedToolSchema; 36] = [
     },
     ExpectedToolSchema {
         name: "search_tiingo_assets",
-        properties: &["query", "exact_ticker_match", "include_delisted", "limit"],
-        required: &["query"],
-        optional: &["exact_ticker_match", "include_delisted", "limit"],
+        properties: &[
+            "query",
+            "isin",
+            "exact_ticker_match",
+            "include_delisted",
+            "limit",
+        ],
+        required: &[],
+        optional: &[
+            "query",
+            "isin",
+            "exact_ticker_match",
+            "include_delisted",
+            "limit",
+        ],
+    },
+    ExpectedToolSchema {
+        name: "check_tiingo_connection",
+        properties: &[],
+        required: &[],
+        optional: &[],
+    },
+    ExpectedToolSchema {
+        name: "get_news_bulk_files",
+        properties: &[],
+        required: &[],
+        optional: &[],
     },
     ExpectedToolSchema {
         name: "get_crypto_yield_platforms",
@@ -792,6 +871,104 @@ async fn discovery_describes_rest_controls_and_interval_domains() {
     connection.close().await;
 }
 
+/// The REST parity tools and inputs keep parameter details in the schema and use plain, dash-free text.
+#[tokio::test]
+async fn parity_tools_and_inputs_describe_themselves() {
+    let upstream = MockServer::start().await;
+    let connection = Connection::new(test_client(&upstream, "test-key")).await;
+    let tools = connection.client.list_tools(None).await.unwrap().tools;
+    let dashes = ['\u{2013}', '\u{2014}', '\u{b7}'];
+
+    for (name, fragments) in [
+        (
+            "get_supported_tickers",
+            &["totalMatches", "search_tiingo_assets", "is not sent"][..],
+        ),
+        (
+            "check_tiingo_connection",
+            &["authentication error", "entitlement error"],
+        ),
+        (
+            "get_forex_metadata",
+            &["get_forex_quote", "left out without an error"],
+        ),
+        (
+            "get_crypto_top_of_book",
+            &[
+                "deprecated",
+                "best bid can be above the best ask",
+                "get_crypto_quote",
+            ],
+        ),
+        (
+            "get_news_bulk_files",
+            &["get_news", "contain your API key", "entitlement error"],
+        ),
+    ] {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        let description = tool.description.as_deref().unwrap();
+        for fragment in fragments {
+            assert!(description.contains(fragment), "{name} omits {fragment}");
+        }
+        let words = description.split_whitespace().count();
+        assert!((50..=130).contains(&words), "{name} uses {words} words");
+        assert!(!description.contains("Args:"), "{name}");
+        assert!(!description.contains("  "), "{name} has a broken line");
+        assert!(!description.contains(dashes), "{name}");
+        let annotations = tool.annotations.as_ref().unwrap();
+        assert_eq!(annotations.read_only_hint, Some(true), "{name}");
+        assert_eq!(annotations.open_world_hint, Some(true), "{name}");
+        for (field, schema) in tool.input_schema["properties"].as_object().unwrap() {
+            let text = schema["description"].as_str().unwrap_or_default();
+            assert!(!text.is_empty(), "{name}.{field} has no description");
+            assert!(!text.contains(dashes), "{name}.{field}");
+        }
+    }
+
+    for (name, field, fragments) in [
+        ("get_forex_quote", "legacy", &["FX Interbank", "true"][..]),
+        ("get_forex_quotes", "legacy", &["FX Interbank", "true"]),
+        ("get_forex_prices", "legacy", &["2026-12-07", "true"]),
+        ("search_tiingo_assets", "query", &["256", "not both"]),
+        (
+            "search_tiingo_assets",
+            "isin",
+            &["US0378331005", "not both"],
+        ),
+        (
+            "get_crypto_quote",
+            "include_raw_exchange_data",
+            &["exchangeData"],
+        ),
+        (
+            "get_crypto_prices",
+            "include_raw_exchange_data",
+            &["exchangeData"],
+        ),
+        ("get_iex_market_snapshot", "columns", &["1 to 32", "Omit"]),
+    ] {
+        let tool = tools.iter().find(|tool| tool.name == name).unwrap();
+        let text = tool.input_schema["properties"][field]["description"]
+            .as_str()
+            .unwrap();
+        for fragment in fragments {
+            assert!(text.contains(fragment), "{name}.{field} omits {fragment}");
+        }
+        assert!(!text.contains(dashes), "{name}.{field}");
+    }
+
+    let limit = &tools
+        .iter()
+        .find(|tool| tool.name == "get_supported_tickers")
+        .unwrap()
+        .input_schema["properties"]["limit"];
+    assert_eq!(
+        (&limit["minimum"], &limit["maximum"]),
+        (&1.into(), &1000.into())
+    );
+    connection.close().await;
+}
+
 #[tokio::test]
 async fn preserves_legacy_tool_descriptors_and_discovers_additive_typed_tools() {
     let upstream = MockServer::start().await;
@@ -804,7 +981,7 @@ async fn preserves_legacy_tool_descriptors_and_discovers_additive_typed_tools() 
         .collect::<BTreeSet<_>>();
     let expected_names = TOOL_NAMES.into_iter().collect::<BTreeSet<_>>();
 
-    assert_eq!(tools.len(), 38);
+    assert_eq!(tools.len(), 43);
     assert!(expected_names.is_subset(&actual_names));
     assert!(actual_names.contains("get_bulk_eod_prices"));
     assert!(actual_names.contains("get_ticker_metadata"));
@@ -823,6 +1000,11 @@ async fn preserves_legacy_tool_descriptors_and_discovers_additive_typed_tools() 
     assert!(actual_names.contains("get_crypto_yield_pools"));
     assert!(actual_names.contains("get_crypto_yield_ticks"));
     assert!(actual_names.contains("get_crypto_yield_metrics"));
+    assert!(actual_names.contains("get_supported_tickers"));
+    assert!(actual_names.contains("check_tiingo_connection"));
+    assert!(actual_names.contains("get_forex_metadata"));
+    assert!(actual_names.contains("get_crypto_top_of_book"));
+    assert!(actual_names.contains("get_news_bulk_files"));
     assert!(actual_names.contains("start_market_data_subscription"));
     assert!(actual_names.contains("poll_market_data_subscription"));
     assert!(actual_names.contains("update_market_data_subscription"));
