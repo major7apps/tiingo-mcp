@@ -437,6 +437,22 @@ jobs:
     with:
       tag: ${{ needs.plan.outputs.tag }}
 
+  # PyPI's trusted publishing rejects reusable workflows, so start this one on its own.
+  publish-pypi:
+    needs:
+      - plan
+      - host
+    if: ${{ needs.host.result == 'success' && !fromJson(needs.plan.outputs.val).announcement_is_prerelease }}
+    runs-on: "ubuntu-22.04"
+    permissions:
+      "actions": "write"
+    steps:
+      - name: Start the PyPI workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
+        run: gh workflow run pypi.yml --repo "$GITHUB_REPOSITORY" -f tag="$RELEASE_TAG"
+
   announce:
     permissions:
       "contents": "write"

@@ -1,0 +1,71 @@
+# Publish a release's binaries to PyPI as wheels. The release workflow starts
+# this for stable releases. Run it by hand to retry or add a release.
+name: PyPI
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, such as v2.3.5
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build wheels from the release binaries
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: bash packaging/pypi/wheels.sh "$RELEASE_TAG" dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels
+          path: dist/
+          if-no-files-found: error
+
+  test:
+    name: test (${{ matrix.runner }})
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        runner: [macos-15, macos-15-intel, ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheels
+          path: dist/
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      - name: Install the wheel and run the server binary
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          python -m pip install --no-index --find-links dist "tiingo-mcp==$version"
+          test "$(tiingo-mcp --version)" = "tiingo-mcp $version"
+
+  publish:
+    needs: test
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write # PyPI trusted publishing checks the repository through OIDC
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheels
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          skip-existing: true
