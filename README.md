@@ -2,7 +2,8 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/major7apps/tiingo-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/major7apps/tiingo-mcp/actions/workflows/ci.yml)
-[![Glama score](https://glama.ai/mcp/servers/major7apps/tiingo-mcp/badges/score.svg)](https://glama.ai/mcp/servers/major7apps/tiingo-mcp)
+
+[![Tiingo MCP server quality and maintenance score on Glama](https://glama.ai/mcp/servers/major7apps/tiingo-mcp/badges/card.svg)](https://glama.ai/mcp/servers/major7apps/tiingo-mcp)
 
 `tiingo-mcp` is a Rust [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server for stock market data from [Tiingo](https://www.tiingo.com). Use it with Claude Code, Claude Desktop, or another MCP client to request stock prices, forex rates, crypto prices, fund data, financial news, and company fundamentals.
 
