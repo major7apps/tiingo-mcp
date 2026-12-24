@@ -3,6 +3,7 @@ use crate::{
         DateRange, EodResample, IexResample, IntradayResample, NewsQuery, NewsSort,
         SupportedTickersQuery,
     },
+    config::MAX_TOOL_RESULT_BYTES,
     error::TiingoError,
     websocket::{
         protocol::Service,
@@ -48,8 +49,20 @@ pub struct StockPricesArgs {
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(extend("properties" = {}))]
-pub struct BulkEodPricesArgs {}
+pub struct BulkEodPricesArgs {
+    /// Fields to return for each row, from date, ticker, open, high, low, close, volume, adjOpen, adjHigh, adjLow, adjClose, adjVolume, divCash and splitFactor. Include ticker to know which row is which. Default: all fields.
+    #[serde(default)]
+    pub columns: Option<Vec<String>>,
+    /// Most rows to return. Default: 10,000. With all fields about 35,000 rows fit in one result, and with fewer columns more fit.
+    #[serde(default)]
+    #[schemars(range(min = 1))]
+    pub limit: Option<u32>,
+    /// Number of rows to skip. For the next page, add limit to it until it reaches totalRows. Default: 0.
+    #[serde(default)]
+    pub offset: Option<u32>,
+}
+
+const DEFAULT_BULK_EOD_ROWS: u32 = 10_000;
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -606,8 +619,30 @@ fn structured_output_schema() -> Arc<JsonObject> {
     )
 }
 
+/// Bytes that a value takes inside a protocol message, including the escaping of quoted text.
+fn json_bytes(value: &impl serde::Serialize) -> usize {
+    serde_json::to_vec(value)
+        .expect("JSON value serializes")
+        .len()
+}
+
+/// Return the data as JSON text and as structured content.
+/// A result too large for both keeps only the structured copy, and one too large for that is an error.
 fn success_result(value: serde_json::Value) -> CallToolResult {
-    let text = serde_json::to_string_pretty(&value).expect("JSON value serializes");
+    let mut text = serde_json::to_string_pretty(&value).expect("JSON value serializes");
+    // Smaller texts can't reach the limit, even when every character is escaped and the data is repeated.
+    if text.len() > MAX_TOOL_RESULT_BYTES / 3 {
+        let bytes = json_bytes(&value);
+        if bytes > MAX_TOOL_RESULT_BYTES {
+            return error_result(TiingoError::ResultTooLarge { bytes });
+        }
+        if bytes + json_bytes(&text) > MAX_TOOL_RESULT_BYTES {
+            text = format!(
+                "The result is {:.1} MB, so it is only in structuredContent. Ask for less data to get it as text too.",
+                bytes as f64 / 1_000_000.0
+            );
+        }
+    }
     let mut result = CallToolResult::success(vec![rmcp::model::ContentBlock::text(text)]);
     result.structured_content = Some(serde_json::json!({
         "data": value,
@@ -698,9 +733,17 @@ impl TiingoServer {
     )]
     async fn get_bulk_eod_prices(
         &self,
-        Parameters(_args): Parameters<BulkEodPricesArgs>,
+        Parameters(args): Parameters<BulkEodPricesArgs>,
     ) -> CallToolResult {
-        tool_result(self.client.get_bulk_eod_prices().await)
+        tool_result(
+            self.client
+                .get_bulk_eod_prices_with_options(
+                    args.columns.as_deref(),
+                    Some(args.limit.unwrap_or(DEFAULT_BULK_EOD_ROWS)),
+                    args.offset,
+                )
+                .await,
+        )
     }
 
     #[rmcp::tool(

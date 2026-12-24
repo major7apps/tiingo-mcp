@@ -4,6 +4,8 @@ use url::Url;
 
 /// The all-market IEX snapshot, the largest REST response, is about 11.2 MB.
 pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+/// The TypeScript SDK closes the connection when one message passes 10 MiB, so tool results stay below it.
+pub const MAX_TOOL_RESULT_BYTES: usize = 9 * 1024 * 1024;
 pub const MAX_WEBSOCKET_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_WEBSOCKET_SESSIONS: usize = 8;
 pub const MAX_WEBSOCKET_SYMBOLS: usize = 100;

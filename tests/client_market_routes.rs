@@ -603,9 +603,54 @@ async fn bulk_eod_prices_use_the_csv_route_and_preserve_raw_adjusted_fields() {
                     "splitFactor": 1.0
                 }
             ],
-            "historyRefreshTickers": ["AAPL", "MSFT"]
+            "historyRefreshTickers": ["AAPL", "MSFT"],
+            "totalRows": 3
         })
     );
+}
+
+#[tokio::test]
+async fn bulk_eod_prices_page_and_trim_rows_but_always_list_every_refresh_ticker() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/tiingo/daily/prices"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(concat!(
+            "date,ticker,open,high,low,close,volume,adjOpen,adjHigh,adjLow,adjClose,adjVolume,divCash,splitFactor\n",
+            "2024-01-02,AAPL,100,105,99,104,1000,50,52.5,49.5,52,2000,0,2\n",
+            "2024-01-02,IBM,1,2,1,2,3,1,2,1,2,3,0,1\n",
+            "2024-01-02,MSFT,200,205,199,204,3000,200,205,199,204,3000,1.25,1\n"
+        )))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = TiingoClient::new(test_config(Url::parse(&server.uri()).unwrap())).unwrap();
+
+    assert_eq!(
+        client
+            .get_bulk_eod_prices_with_options(
+                Some(&["ticker".into(), "close".into()]),
+                Some(1),
+                Some(1),
+            )
+            .await
+            .unwrap(),
+        serde_json::json!({
+            "prices": [{"ticker": "IBM", "close": 2.0}],
+            "historyRefreshTickers": ["AAPL", "MSFT"],
+            "totalRows": 3
+        })
+    );
+    for (columns, limit) in [
+        (vec![], None),
+        (vec!["price".to_owned()], None),
+        (vec!["close".to_owned()], Some(0)),
+    ] {
+        let error = client
+            .get_bulk_eod_prices_with_options(Some(&columns), limit, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, TiingoError::Validation(_)), "{error}");
+    }
 }
 
 #[tokio::test]

@@ -669,20 +669,3 @@ async fn bulk_news_links_never_expose_the_api_key() {
         }
     }
 }
-
-/// The all-market IEX snapshot is about 11.2 MB, so the server has to accept and return that much.
-#[tokio::test]
-async fn an_all_market_iex_snapshot_fits_the_response_limit() {
-    let snapshot = json!([{"ticker": "x".repeat(11_200_000)}]);
-    let upstream = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/iex"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(&snapshot))
-        .mount(&upstream)
-        .await;
-
-    let result = call("get_iex_market_snapshot", json!({}), &upstream).await;
-
-    assert_eq!(result.is_error, Some(false));
-    assert!(result.structured_content.unwrap()["data"] == snapshot);
-}
