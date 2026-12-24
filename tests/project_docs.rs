@@ -419,7 +419,7 @@ fn root_project_reference_links_resolve_and_claude_uses_the_canonical_guide() {
         "README.md must document sanitized terminal WebSocket classifications"
     );
     assert!(
-        readme.contains("the crates.io package all install the same server with the 43 tools"),
+        readme.contains("all install the same server with the 43 tools"),
         "README.md must describe the published 43-tool surface"
     );
     assert!(

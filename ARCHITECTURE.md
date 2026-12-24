@@ -34,7 +34,6 @@ All REST families use `TiingoClient::get_bytes` through either `get_json` or `ge
 - adds the sensitive authorization header;
 - permits no more than three total attempts for safe transient failures;
 - caps `Retry-After` and exponential backoff at 30 seconds;
-- keeps every tool result below 9 MiB, because MCP clients built on the TypeScript SDK close the connection when one message passes 10 MiB: a result that would pass the limit with both copies keeps only the structured content, and a larger one becomes a `response_too_large` error;
 - streams and bounds the decoded response to 16 MiB before parsing, because the all-market IEX snapshot is about 11.2 MB; and
 - maps 401 to authentication, 403 to entitlement, 404 to not-found, and retryable failures to sanitized MCP tool errors.
 
@@ -87,6 +86,8 @@ A session expires after 30 minutes absolute lifetime or five minutes without a r
 ## Process ownership and I/O
 
 The registry owns every worker `JoinHandle`. A failed or cancelled start cleans up its unpublished worker. Stop awaits cleanup, and `run_stdio_with` shuts down and joins the whole registry whenever initialization fails, the service is cancelled, or stdin closes.
+
+A tool result stays below 9 MiB, because MCP clients built on the TypeScript SDK close the connection when one message passes 10 MiB. A result that would pass the limit with both copies of its data keeps only the structured content, and a larger one becomes a `response_too_large` error.
 
 Stdout is reserved for MCP protocol bytes. Tracing and diagnostics go to stderr. The dependency `log` bridge is disabled so a dependency trace target cannot emit raw WebSocket frames around the application's redaction boundary. Closing stdin must terminate promptly without diagnostic or credential noise on stdout.
 

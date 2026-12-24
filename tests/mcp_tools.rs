@@ -1274,10 +1274,10 @@ async fn subscription_tools_describe_their_effects_and_every_parameter() {
         .unwrap();
     let properties = &start.input_schema["properties"];
     for service in Service::ALL {
-        let name = format!("{}", service.name());
+        let name = service.name();
         for field in ["service", "threshold_level"] {
             let text = properties[field]["description"].as_str().unwrap();
-            assert!(text.contains(&name), "{field} must explain {name}");
+            assert!(text.contains(name), "{field} must explain {name}");
         }
     }
     connection.close().await;

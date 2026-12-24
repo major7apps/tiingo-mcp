@@ -478,7 +478,7 @@ pub const REST_CASES: &[RestCase] = &[
     },
     RestCase {
         tool: "get_intraday_prices",
-        arguments_json: r#"{"ticker":"AAPL","start_date":"2024-01-02","end_date":"2024-01-02","resample_freq":"1hour"}"#,
+        arguments_json: r#"{"ticker":"AAPL","start_date":"2024-01-02","end_date":"2024-01-02","resample_freq":"1hour","columns":["open","high","low","close","volume"]}"#,
         shape: ResponseShape::IntradayBar,
     },
     RestCase {
@@ -629,7 +629,7 @@ pub const REST_CASES: &[RestCase] = &[
     },
     RestCase {
         tool: "get_daily_fundamentals",
-        arguments_json: r#"{"ticker":"AAPL","start_date":"2024-01-02","end_date":"2024-01-02","columns":["date","marketCap"]}"#,
+        arguments_json: r#"{"ticker":"AAPL","start_date":"2024-01-02","end_date":"2024-01-02","columns":["marketCap"]}"#,
         shape: ResponseShape::RequiredRows {
             identity: None,
             strings: &["date"],

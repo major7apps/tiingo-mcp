@@ -507,7 +507,7 @@ pub struct DailyFundamentalsArgs {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub end_date: Option<chrono::NaiveDate>,
-    /// Fields to return, 1 to 32 names such as marketCap, enterpriseVal, peRatio, pbRatio or trailingPEG1Y. Default: all fields.
+    /// Metrics to return, 1 to 32 names from marketCap, enterpriseVal, peRatio, pbRatio and trailingPEG1Y. date is always included, and Tiingo rejects it here. Default: all metrics.
     #[serde(default)]
     pub columns: Option<Vec<String>>,
     /// Field to sort by, with a leading - for descending order, for example -date. Default: oldest first.
@@ -562,7 +562,7 @@ pub struct DividendYieldArgs {
     #[serde(default)]
     #[schemars(with = "Option<String>")]
     pub end_date: Option<chrono::NaiveDate>,
-    /// Fields to return, 1 to 32 names from date and trailingDiv1Y. Default: both.
+    /// Metrics to return, 1 to 32 names. trailingDiv1Y is the only one. date is always included, and Tiingo rejects it here. Default: all metrics.
     #[serde(default)]
     pub columns: Option<Vec<String>>,
 }
